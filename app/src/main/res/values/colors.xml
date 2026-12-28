@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Deep Espresso-Black Backgrounds -->
+    <color name="bg_espresso_top">#120C08</color>
+    <color name="bg_espresso_mid">#0F0A07</color>
+    <color name="bg_espresso_bottom">#0B0B0C</color>
+
+    <!-- Espresso Cards & Surfaces -->
+    <color name="surface_card">#1C140F</color>
+    <color name="surface_card_elevated">#251B14</color>
+    <color name="surface_card_pressed">#302218</color>
+    <color name="surface_mini_player">#211711</color>
+    <color name="surface_bottom_nav">#140E0A</color>
+    <color name="surface_stroke">#33241A</color>
+    <color name="surface_stroke_subtle">#241912</color>
+
+    <!-- Vibrant Citrus Orange Accent -->
+    <color name="citrus_orange">#FF8A24</color>
+    <color name="citrus_orange_light">#FFAC54</color>
+    <color name="citrus_orange_bright">#FFA33C</color>
+    <color name="citrus_orange_dark">#D9610B</color>
+    <color name="citrus_orange_deep">#9E3D00</color>
+    <color name="citrus_orange_alpha20">#33FF8A24</color>
+    <color name="citrus_orange_alpha12">#1FFF8A24</color>
+
+    <!-- Text Colors -->
+    <color name="text_primary">#FFF8F2</color>
+    <color name="text_secondary">#BDA796</color>
+    <color name="text_muted">#7E6A5C</color>
+    <color name="text_on_orange">#120C08</color>
+
+    <!-- Semantic Colors -->
+    <color name="status_success">#38C976</color>
+    <color name="status_error">#FF5A5F</color>
+    <color name="status_offline">#FFB74D</color>
+    <color name="black">#000000</color>
+    <color name="white">#FFFFFF</color>
+    <color name="transparent">#00000000</color>
+</resources>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SonaFlow" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/citrus_orange</item>
+        <item name="colorOnPrimary">@color/text_on_orange</item>
+        <item name="colorSecondary">@color/citrus_orange_light</item>
+        <item name="colorOnSecondary">@color/text_on_orange</item>
+        <item name="colorSurface">@color/surface_card</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="android:colorBackground">@color/bg_espresso_top</item>
+        <item name="android:windowBackground">@drawable/bg_espresso_gradient</item>
+        <item name="android:statusBarColor">@color/bg_espresso_top</item>
+        <item name="android:navigationBarColor">@color/surface_bottom_nav</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.SonaFlow.BottomSheet</item>
+    </style>
+
+    <style name="ThemeOverlay.SonaFlow.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.SonaFlow.BottomSheet</item>
+    </style>
+
+    <style name="Widget.SonaFlow.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/surface_card</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.SonaFlow.BottomSheet</item>
+    </style>
+
+    <style name="ShapeAppearance.SonaFlow.BottomSheet" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">24dp</item>
+        <item name="cornerSizeTopRight">24dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+    <style name="SonaFlowBottomNavIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">@color/citrus_orange_alpha20</item>
+        <item name="android:width">60dp</item>
+        <item name="android:height">32dp</item>
+    </style>
+</resources>

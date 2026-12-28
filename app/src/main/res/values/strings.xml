@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SonaFlow</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_search">البحث</string>
+    <string name="nav_library">مكتبتي</string>
+    <string name="nav_background">الخلفية</string>
+
+    <!-- Home Screen -->
+    <string name="hero_title">مزيجك المنعش</string>
+    <string name="hero_subtitle">أفضل الموسيقى العربية والعالمية بجودة فائقة</string>
+    <string name="hero_shuffle_btn">تشغيل عشوائي</string>
+    <string name="card_favorites">المفضلة</string>
+    <string name="card_bg_mode">وضع الخلفية</string>
+    <string name="mode_pip_short">نافذة عائمة (PiP)</string>
+    <string name="mode_audio_short">صوت في الخلفية</string>
+    <string name="banner_daily_squeeze">عصرة اليوم</string>
+    <string name="banner_daily_subtitle">اختيار اليوم المنعش للاستماع الآن</string>
+    <string name="section_recent">ارجع لآخر أغانيك</string>
+    <string name="section_latest">أحدث الإضافات</string>
+    <string name="tracks_count_format">%d مقطع</string>
+
+    <!-- Search Screen -->
+    <string name="search_hint">ابحث عن أغنية، فنان، أو فيديو على يوتيوب...</string>
+    <string name="search_empty_title">اكتشف موسيقاك المفضلة</string>
+    <string name="search_empty_sub">ابحث مباشرة في يوتيوب بدون إعلانات أو تصفح التصنيفات أعلاه</string>
+    <string name="search_no_results">لم يتم العثور على نتائج مطابقة</string>
+
+    <!-- Library Screen -->
+    <string name="tab_favorites">المفضلة</string>
+    <string name="tab_history">السجل</string>
+    <string name="tab_downloads">التنزيلات</string>
+    <string name="empty_favorites">لا توجد مقاطع في المفضلة بعد</string>
+    <string name="empty_history">سجل الاستماع فارغ حالياً</string>
+    <string name="empty_downloads">لا توجد تنزيلات أوفلاين بعد</string>
+    <string name="offline_badge">أوفلاين</string>
+    <string name="clear_history">مسح السجل</string>
+
+    <!-- Background & Settings Screen -->
+    <string name="bg_section_title">وضع التشغيل عند مغادرة التطبيق</string>
+    <string name="bg_section_subtitle">اختر كيف يستمر التشغيل تلقائياً عند الخروج من SonaFlow</string>
+    <string name="bg_mode_pip_title">نافذة عائمة جانبية (PiP)</string>
+    <string name="bg_mode_pip_desc">يعرض الفيديو في نافذة عائمة صغيرة 16:9 فوق التطبيقات الأخرى مع أزرار تحكم كاملة</string>
+    <string name="bg_mode_audio_title">صوت فقط في الخلفية</string>
+    <string name="bg_mode_audio_desc">يستمر الصوت بسلاسة مع إطفاء الشاشة أو استخدام تطبيقات أخرى وتوفير البطارية</string>
+    <string name="default_quality_title">الجودة الافتراضية للتشغيل</string>
+    <string name="direct_url_title">تشغيل أو تحميل رابط يوتيوب مباشر</string>
+    <string name="direct_url_hint">الصق رابط YouTube هنا (watch / youtu.be / shorts)</string>
+    <string name="btn_paste">لصق</string>
+    <string name="btn_play_now">تشغيل فوري</string>
+    <string name="btn_download_now">تحميل</string>
+
+    <!-- Player Screen -->
+    <string name="now_playing">قيد التشغيل الآن</string>
+    <string name="view_video">فيديو</string>
+    <string name="view_audio_only">صوت فقط</string>
+    <string name="action_quality">الجودة</string>
+    <string name="action_download">تحميل</string>
+    <string name="action_fullscreen">ملء الشاشة</string>
+    <string name="action_pip">نافذة عائمة</string>
+    <string name="quality_auto">تلقائي (Auto)</string>
+    <string name="quality_audio_only">صوت فقط (Audio Only)</string>
+    <string name="choose_quality_title">اختر جودة التشغيل</string>
+    <string name="choose_download_title">تحميل للمشاهدة أوفلاين</string>
+    <string name="download_video_section">تحميل كفيديو (MP4)</string>
+    <string name="download_audio_section">تحميل كصوت فقط (M4A / Audio)</string>
+    <string name="download_started">بدأ التحميل في الخلفية</string>
+    <string name="download_completed">اكتمل التحميل</string>
+    <string name="download_muxing">جاري دمج الفيديو والصوت...</string>
+    <string name="download_paused">متوقف مؤقتاً</string>
+    <string name="download_failed">فشل التحميل</string>
+    <string name="loading_stream">جاري استخراج البث بجودة عالية...</string>
+    <string name="switching_quality">جاري تبديل الجودة إلى %s...</string>
+    <string name="stream_error">تعذر استخراج البث، حاول مرة أخرى</string>
+    <string name="pip_prev">السابق</string>
+    <string name="pip_play">تشغيل</string>
+    <string name="pip_pause">إيقاف مؤقت</string>
+    <string name="pip_next">التالي</string>
+</resources>
