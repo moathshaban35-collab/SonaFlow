@@ -6,6 +6,7 @@ import com.sonaflow.player.data.model.ExtractedMedia
 import com.sonaflow.player.data.model.PlaybackSourceMode
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.SeekBarMath
+import com.sonaflow.player.data.model.SeekStepOption
 import com.sonaflow.player.data.model.UiMode
 import com.sonaflow.player.data.model.VideoStreamOption
 import com.sonaflow.player.extractor.YouTubeRepository
@@ -110,5 +111,25 @@ class StreamSelectionAndUrlTest {
         assertEquals(UiMode.SPOTIFY, UiMode.fromPref(null))
         assertEquals(UiMode.SPOTIFY, UiMode.fromPref("SPOTIFY"))
         assertEquals(UiMode.YOUTUBE, UiMode.fromPref("YOUTUBE"))
+    }
+
+    @Test
+    fun doubleTapSeek_clampsForwardAndBackwardAndParsesStepOptions() {
+        assertEquals(SeekStepOption.SEC_5, SeekStepOption.fromSeconds(5))
+        assertEquals(SeekStepOption.SEC_10, SeekStepOption.fromSeconds(10))
+        assertEquals(SeekStepOption.SEC_15, SeekStepOption.fromSeconds(15))
+        assertEquals(SeekStepOption.SEC_10, SeekStepOption.fromSeconds(99))
+
+        // Forward +10s normal and clamped to duration (309s)
+        assertEquals(46_000L, SeekBarMath.computeSeekDeltaTarget(36_000L, 309_000L, 10_000L))
+        assertEquals(309_000L, SeekBarMath.computeSeekDeltaTarget(305_000L, 309_000L, 10_000L))
+
+        // Backward -10s normal and clamped to 0
+        assertEquals(26_000L, SeekBarMath.computeSeekDeltaTarget(36_000L, 309_000L, -10_000L))
+        assertEquals(0L, SeekBarMath.computeSeekDeltaTarget(4_000L, 309_000L, -15_000L))
+
+        // Unset duration still clamps backward at 0 and moves forward safely
+        assertEquals(0L, SeekBarMath.computeSeekDeltaTarget(3_000L, Long.MIN_VALUE + 1, -10_000L))
+        assertEquals(25_000L, SeekBarMath.computeSeekDeltaTarget(10_000L, Long.MIN_VALUE + 1, 15_000L))
     }
 }

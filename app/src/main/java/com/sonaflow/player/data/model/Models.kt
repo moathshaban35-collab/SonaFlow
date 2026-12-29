@@ -28,6 +28,22 @@ enum class YouTubeCategory(
     LIVE("مباشر", "بث مباشر موسيقى هادئة lofi radio live")
 }
 
+enum class SeekStepOption(
+    val seconds: Int,
+    val arabicLabel: String
+) {
+    SEC_5(5, "5 ثواني"),
+    SEC_10(10, "10 ثواني"),
+    SEC_15(15, "15 ثانية");
+
+    val millis: Long get() = seconds * 1000L
+
+    companion object {
+        fun fromSeconds(seconds: Int): SeekStepOption =
+            entries.firstOrNull { it.seconds == seconds } ?: SEC_10
+    }
+}
+
 enum class BackgroundMode(val prefValue: String, val arabicLabel: String) {
     PIP("PIP", "نافذة عائمة (PiP)"),
     AUDIO("AUDIO", "صوت في الخلفية");
@@ -500,5 +516,18 @@ object SeekBarMath {
         if (!isValidDuration(durationMs) || max <= 0) return 0L
         val clampedProgress = progress.coerceIn(0, max)
         return ((durationMs * clampedProgress.toLong()) / max.toLong()).coerceIn(0L, durationMs)
+    }
+
+    fun computeSeekDeltaTarget(
+        currentPositionMs: Long,
+        durationMs: Long,
+        deltaMs: Long
+    ): Long {
+        val rawTarget = currentPositionMs + deltaMs
+        return if (isValidDuration(durationMs)) {
+            rawTarget.coerceIn(0L, durationMs)
+        } else {
+            rawTarget.coerceAtLeast(0L)
+        }
     }
 }

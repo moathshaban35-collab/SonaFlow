@@ -90,4 +90,8 @@
     <string name="yt_action_favorite">المفضلة</string>
     <string name="yt_action_pip">نافذة صغيرة</string>
     <string name="yt_action_bg_audio">صوت بالخلفية</string>
+
+    <!-- Seek Step Setting -->
+    <string name="seek_step_title">مدة التقديم والترجيع</string>
+    <string name="seek_step_subtitle">النقر المزدوج يمين الفيديو للتقديم ويسار الفيديو للترجيع</string>
 </resources>

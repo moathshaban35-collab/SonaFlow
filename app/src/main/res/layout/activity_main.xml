@@ -420,6 +420,87 @@
                             app:surface_type="texture_view"
                             app:use_controller="false" />
 
+                        <!-- YouTube-Style Double-Tap Seek Ripple Overlays (Strict Physical LTR Left/Right) -->
+                        <LinearLayout
+                            android:id="@+id/seekRippleContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:clickable="false"
+                            android:focusable="false"
+                            android:layoutDirection="ltr"
+                            android:orientation="horizontal">
+
+                            <!-- Physical Left Half: Seek Backward (⏪ -10 ث) -->
+                            <LinearLayout
+                                android:id="@+id/seekOverlayLeft"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seek_ripple_left"
+                                android:clickable="false"
+                                android:focusable="false"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:visibility="invisible">
+
+                                <ImageView
+                                    android:id="@+id/ivSeekLeftIcon"
+                                    android:layout_width="34dp"
+                                    android:layout_height="34dp"
+                                    android:src="@drawable/ic_fast_rewind"
+                                    app:tint="@color/citrus_orange_light" />
+
+                                <TextView
+                                    android:id="@+id/tvSeekLeftLabel"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:shadowColor="#CC000000"
+                                    android:shadowDx="0"
+                                    android:shadowDy="2"
+                                    android:shadowRadius="4"
+                                    android:text="⏪ -10 ث"
+                                    android:textColor="@color/white"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- Physical Right Half: Seek Forward (+10 ث ⏩) -->
+                            <LinearLayout
+                                android:id="@+id/seekOverlayRight"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seek_ripple_right"
+                                android:clickable="false"
+                                android:focusable="false"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:visibility="invisible">
+
+                                <ImageView
+                                    android:id="@+id/ivSeekRightIcon"
+                                    android:layout_width="34dp"
+                                    android:layout_height="34dp"
+                                    android:src="@drawable/ic_fast_forward"
+                                    app:tint="@color/citrus_orange_light" />
+
+                                <TextView
+                                    android:id="@+id/tvSeekRightLabel"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:shadowColor="#CC000000"
+                                    android:shadowDx="0"
+                                    android:shadowDy="2"
+                                    android:shadowRadius="4"
+                                    android:text="+10 ث ⏩"
+                                    android:textColor="@color/white"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+
                         <!-- Minimal Corner Buttons on Video (PiP & Fullscreen) -->
                         <LinearLayout
                             android:id="@+id/videoCornerOverlay"

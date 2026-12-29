@@ -20,8 +20,11 @@ import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.annotation.SuppressLint
 import android.util.Rational
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -64,6 +67,7 @@ import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.SeekBarMath
+import com.sonaflow.player.data.model.SeekStepOption
 import com.sonaflow.player.data.model.TrackItem
 import com.sonaflow.player.data.model.UiMode
 import com.sonaflow.player.data.model.YouTubeCategory
@@ -122,9 +126,15 @@ class MainActivity : AppCompatActivity() {
     private var searchJob: Job? = null
     private var ytCategoryJob: Job? = null
     private var progressUpdaterJob: Job? = null
+    private var seekOverlayFadeJob: Job? = null
+
+    private var activeSeekSide: SeekSide? = null
+    private var accumulatedSeekSec: Int = 0
+    private var consumedRapidSeekTap: Boolean = false
 
     private enum class LibrarySubTab { FAVORITES, HISTORY, DOWNLOADS }
     private enum class VideoStageStyle { SPOTIFY_CARD, YOUTUBE_EDGE_TO_EDGE, FULL_BLEED }
+    private enum class SeekSide { LEFT, RIGHT }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -555,6 +565,7 @@ class MainActivity : AppCompatActivity() {
             binding.vinylStageContainer.isVisible = false
             binding.videoAspectWrapper.isVisible = true
             binding.citrusVinylView.setSpinning(false)
+            resetDoubleTapSeekOverlays()
             binding.playerView.player = mediaController
             applyVideoStageStyle(VideoStageStyle.FULL_BLEED)
         } else {
@@ -1093,6 +1104,20 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "تم تفعيل وضع الصوت فقط في الخلفية", Toast.LENGTH_SHORT).show()
         }
 
+        // Configurable Double-Tap Seek Duration (5s / 10s / 15s)
+        bg.btnSeekStep5.setOnClickListener {
+            app.prefs.seekStep = SeekStepOption.SEC_5
+            Toast.makeText(this, "مدة التقديم والترجيع: ${SeekStepOption.SEC_5.arabicLabel}", Toast.LENGTH_SHORT).show()
+        }
+        bg.btnSeekStep10.setOnClickListener {
+            app.prefs.seekStep = SeekStepOption.SEC_10
+            Toast.makeText(this, "مدة التقديم والترجيع: ${SeekStepOption.SEC_10.arabicLabel}", Toast.LENGTH_SHORT).show()
+        }
+        bg.btnSeekStep15.setOnClickListener {
+            app.prefs.seekStep = SeekStepOption.SEC_15
+            Toast.makeText(this, "مدة التقديم والترجيع: ${SeekStepOption.SEC_15.arabicLabel}", Toast.LENGTH_SHORT).show()
+        }
+
         bg.btnPasteUrl.setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
@@ -1134,6 +1159,26 @@ class MainActivity : AppCompatActivity() {
                     }
             }
         }
+    }
+
+    private fun renderSeekStepUi(selected: SeekStepOption) {
+        val bg = binding.includeTabBackground
+        val onOrange = ContextCompat.getColor(this, R.color.text_on_orange)
+        val secondary = ContextCompat.getColor(this, R.color.text_secondary)
+
+        fun styleStep(tv: TextView, active: Boolean) {
+            if (active) {
+                tv.setBackgroundResource(R.drawable.bg_pill_orange)
+                tv.setTextColor(onOrange)
+            } else {
+                tv.background = null
+                tv.setTextColor(secondary)
+            }
+        }
+
+        styleStep(bg.btnSeekStep5, selected == SeekStepOption.SEC_5)
+        styleStep(bg.btnSeekStep10, selected == SeekStepOption.SEC_10)
+        styleStep(bg.btnSeekStep15, selected == SeekStepOption.SEC_15)
     }
 
     private fun renderDefaultQualityChips(selected: QualityOption) {
@@ -1198,15 +1243,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnFsExit.setOnClickListener { if (isFullscreen) toggleFullscreen() }
         binding.btnFsPlayPause.setOnClickListener { togglePlayPause() }
 
-        // Tap video in fullscreen to show/hide minimal controls bar
-        binding.playerView.setOnClickListener {
-            if (isFullscreen) {
-                binding.fullscreenControlsBar.isVisible = !binding.fullscreenControlsBar.isVisible
-                if (binding.fullscreenControlsBar.isVisible) {
-                    updateSeekProgressOnce()
-                }
-            }
-        }
+        // YouTube-style double-tap left/right seek + clean single-tap overlay toggle
+        setupVideoDoubleTapGesture()
 
         // Spotify Main Transport Buttons
         binding.btnPlayerPlayPause.setOnClickListener { togglePlayPause() }
@@ -1351,6 +1389,194 @@ class MainActivity : AppCompatActivity() {
         isPlayerExpanded = false
         binding.playerOverlayContainer.isVisible = false
         binding.citrusVinylView.setSpinning(false)
+        resetDoubleTapSeekOverlays()
+    }
+
+    // ==================== YOUTUBE-STYLE DOUBLE-TAP SEEK GESTURE ====================
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupVideoDoubleTapGesture() {
+        // Ensure seek ripple overlay container stays physical LTR regardless of Arabic RTL
+        binding.seekRippleContainer.layoutDirection = View.LAYOUT_DIRECTION_LTR
+
+        val gestureDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
+                override fun onSingleTapUp(e: MotionEvent): Boolean {
+                    val currentSide = activeSeekSide ?: return false
+                    val width = binding.playerView.width
+                    if (width <= 0) return false
+                    val tapSide = if (e.x >= width / 2f) SeekSide.RIGHT else SeekSide.LEFT
+                    if (tapSide == currentSide) {
+                        // Rapid consecutive tap on the same side accumulates immediately (+10s -> +20s -> +30s)
+                        consumedRapidSeekTap = true
+                        performVideoDoubleTapSeek(isForward = tapSide == SeekSide.RIGHT)
+                        return true
+                    } else {
+                        // Tapped opposite side while ripple visible -> reset previous session cleanly
+                        resetDoubleTapSeekOverlays()
+                        return false
+                    }
+                }
+
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (consumedRapidSeekTap) {
+                        consumedRapidSeekTap = false
+                        return true
+                    }
+                    // Single tap cleanly toggles video controls without accidentally seeking
+                    if (isFullscreen) {
+                        binding.fullscreenControlsBar.isVisible = !binding.fullscreenControlsBar.isVisible
+                        if (binding.fullscreenControlsBar.isVisible) {
+                            updateSeekProgressOnce()
+                        }
+                    } else {
+                        binding.videoCornerOverlay.isVisible = !binding.videoCornerOverlay.isVisible
+                    }
+                    return true
+                }
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    consumedRapidSeekTap = false
+                    val width = binding.playerView.width
+                    if (width <= 0) return false
+                    // MotionEvent.x is ALWAYS physical screen coordinates (0 = physical left, width = physical right)
+                    val isPhysicalRight = e.x >= width / 2f
+                    performVideoDoubleTapSeek(isForward = isPhysicalRight)
+                    return true
+                }
+            }
+        )
+
+        binding.playerView.setOnTouchListener { _, event ->
+            if (isInPictureInPictureMode || isAudioOnlyView) {
+                false
+            } else {
+                gestureDetector.onTouchEvent(event)
+                true
+            }
+        }
+    }
+
+    private fun performVideoDoubleTapSeek(isForward: Boolean) {
+        val ctrl = mediaController ?: return
+        val step = app.prefs.seekStep
+        val deltaMs = if (isForward) step.millis else -step.millis
+        val duration = ctrl.duration
+        val currentPos = ctrl.currentPosition.coerceAtLeast(0L)
+        val targetPos = SeekBarMath.computeSeekDeltaTarget(currentPos, duration, deltaMs)
+
+        ctrl.seekTo(targetPos)
+
+        // Immediately sync all seekbars & timestamps without waiting for the 500ms tick
+        if (SeekBarMath.isValidDuration(duration)) {
+            val progress = SeekBarMath.computeProgress(targetPos, duration, SeekBarMath.SEEK_BAR_MAX)
+            binding.miniPlayerProgress.max = SeekBarMath.SEEK_BAR_MAX
+            binding.miniPlayerProgress.progress = progress
+            syncAllSeekBars(
+                progress = progress,
+                currentText = FormatUtils.formatDurationMs(targetPos),
+                totalText = FormatUtils.formatDurationMs(duration)
+            )
+        } else {
+            val curStr = FormatUtils.formatDurationMs(targetPos)
+            binding.tvPlayerCurrentTime.text = curStr
+            binding.tvYtWatchCurrent.text = curStr
+            binding.tvFsCurrent.text = curStr
+        }
+
+        val tappedSide = if (isForward) SeekSide.RIGHT else SeekSide.LEFT
+        if (activeSeekSide == tappedSide) {
+            accumulatedSeekSec += step.seconds
+        } else {
+            activeSeekSide = tappedSide
+            accumulatedSeekSec = step.seconds
+        }
+
+        showAnimatedSeekOverlay(tappedSide, accumulatedSeekSec)
+    }
+
+    private fun showAnimatedSeekOverlay(side: SeekSide, totalSeconds: Int) {
+        val activeOverlay: View
+        val oppositeOverlay: View
+        val iconView: ImageView
+        val labelView: TextView
+
+        if (side == SeekSide.RIGHT) {
+            activeOverlay = binding.seekOverlayRight
+            oppositeOverlay = binding.seekOverlayLeft
+            iconView = binding.ivSeekRightIcon
+            labelView = binding.tvSeekRightLabel
+            labelView.text = "+${totalSeconds} ث ⏩"
+        } else {
+            activeOverlay = binding.seekOverlayLeft
+            oppositeOverlay = binding.seekOverlayRight
+            iconView = binding.ivSeekLeftIcon
+            labelView = binding.tvSeekLeftLabel
+            labelView.text = "⏪ -${totalSeconds} ث"
+        }
+
+        oppositeOverlay.animate().cancel()
+        oppositeOverlay.visibility = View.INVISIBLE
+        oppositeOverlay.alpha = 0f
+
+        activeOverlay.animate().cancel()
+        activeOverlay.visibility = View.VISIBLE
+        if (activeOverlay.alpha < 0.5f) {
+            activeOverlay.alpha = 0f
+            activeOverlay.scaleX = 0.92f
+            activeOverlay.scaleY = 0.92f
+        }
+        activeOverlay.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(140L)
+            .start()
+
+        // Snappy directional chevron pulse on every accumulated tap
+        iconView.animate().cancel()
+        iconView.scaleX = 1.22f
+        iconView.scaleY = 1.22f
+        iconView.translationX = if (side == SeekSide.RIGHT) dpToPx(8).toFloat() else -dpToPx(8).toFloat()
+        iconView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationX(0f)
+            .setDuration(220L)
+            .start()
+
+        seekOverlayFadeJob?.cancel()
+        seekOverlayFadeJob = lifecycleScope.launch {
+            delay(850L)
+            activeOverlay.animate()
+                .alpha(0f)
+                .setDuration(240L)
+                .withEndAction {
+                    activeOverlay.visibility = View.INVISIBLE
+                    if (activeSeekSide == side) {
+                        activeSeekSide = null
+                        accumulatedSeekSec = 0
+                        consumedRapidSeekTap = false
+                    }
+                }
+                .start()
+        }
+    }
+
+    private fun resetDoubleTapSeekOverlays() {
+        seekOverlayFadeJob?.cancel()
+        activeSeekSide = null
+        accumulatedSeekSec = 0
+        consumedRapidSeekTap = false
+        binding.seekOverlayLeft.animate().cancel()
+        binding.seekOverlayRight.animate().cancel()
+        binding.seekOverlayLeft.alpha = 0f
+        binding.seekOverlayRight.alpha = 0f
+        binding.seekOverlayLeft.visibility = View.INVISIBLE
+        binding.seekOverlayRight.visibility = View.INVISIBLE
     }
 
     // ==================== REACTIVE STATE OBSERVERS ====================
@@ -1377,6 +1603,11 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     app.prefs.defaultQualityFlow.collectLatest { q ->
                         renderDefaultQualityChips(q)
+                    }
+                }
+                launch {
+                    app.prefs.seekStepFlow.collectLatest { step ->
+                        renderSeekStepUi(step)
                     }
                 }
                 launch {

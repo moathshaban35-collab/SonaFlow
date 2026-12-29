@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.sonaflow.player.data.model.BackgroundMode
 import com.sonaflow.player.data.model.QualityOption
+import com.sonaflow.player.data.model.SeekStepOption
 import com.sonaflow.player.data.model.UiMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,11 @@ class SonaFlowPrefs(context: Context) {
     )
     val defaultQualityFlow: StateFlow<QualityOption> = _defaultQuality.asStateFlow()
 
+    private val _seekStep = MutableStateFlow(
+        SeekStepOption.fromSeconds(prefs.getInt(KEY_SEEK_STEP_SECONDS, SeekStepOption.SEC_10.seconds))
+    )
+    val seekStepFlow: StateFlow<SeekStepOption> = _seekStep.asStateFlow()
+
     var uiMode: UiMode
         get() = _uiMode.value
         set(value) {
@@ -50,6 +56,13 @@ class SonaFlowPrefs(context: Context) {
             _defaultQuality.value = value
         }
 
+    var seekStep: SeekStepOption
+        get() = _seekStep.value
+        set(value) {
+            prefs.edit().putInt(KEY_SEEK_STEP_SECONDS, value.seconds).apply()
+            _seekStep.value = value
+        }
+
     var preferAudioOnlyView: Boolean
         get() = prefs.getBoolean(KEY_AUDIO_ONLY_VIEW, false)
         set(value) {
@@ -61,6 +74,7 @@ class SonaFlowPrefs(context: Context) {
         private const val KEY_UI_MODE = "ui_mode"
         private const val KEY_BG_MODE = "background_mode"
         private const val KEY_DEFAULT_QUALITY = "default_quality"
+        private const val KEY_SEEK_STEP_SECONDS = "seek_step_seconds"
         private const val KEY_AUDIO_ONLY_VIEW = "prefer_audio_only_view"
     }
 }
