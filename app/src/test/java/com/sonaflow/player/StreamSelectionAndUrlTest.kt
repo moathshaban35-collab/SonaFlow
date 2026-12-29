@@ -5,6 +5,8 @@ import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.ExtractedMedia
 import com.sonaflow.player.data.model.PlaybackSourceMode
 import com.sonaflow.player.data.model.QualityOption
+import com.sonaflow.player.data.model.SeekBarMath
+import com.sonaflow.player.data.model.UiMode
 import com.sonaflow.player.data.model.VideoStreamOption
 import com.sonaflow.player.extractor.YouTubeRepository
 import org.junit.Assert.assertEquals
@@ -85,5 +87,28 @@ class StreamSelectionAndUrlTest {
         assertFalse(planAudio.requiresMuxing)
         assertEquals("m4a", planAudio.outputExtension)
         assertEquals("https://cdn.test/a128.m4a", planAudio.audioStream?.url)
+    }
+
+    @Test
+    fun seekBarMath_computesAccurateRatioAndGuardsUnsetDuration() {
+        // Exact scenario from user screenshot: 0:36 (36s) out of 5:09 (309s) -> ~11.6% (116 / 1000)
+        val progress = SeekBarMath.computeProgress(36_000L, 309_000L, SeekBarMath.SEEK_BAR_MAX)
+        assertEquals(116, progress)
+
+        // Guards C.TIME_UNSET (Long.MIN_VALUE + 1) and zero/negative duration
+        assertEquals(0, SeekBarMath.computeProgress(36_000L, Long.MIN_VALUE + 1))
+        assertEquals(0, SeekBarMath.computeProgress(36_000L, 0L))
+        assertEquals(0, SeekBarMath.computeProgress(36_000L, -500L))
+
+        // Target position when user scrubs to midpoint (500 / 1000)
+        assertEquals(150_000L, SeekBarMath.computeTargetPositionMs(500, 300_000L, 1000))
+        assertEquals(0L, SeekBarMath.computeTargetPositionMs(500, Long.MIN_VALUE + 1, 1000))
+    }
+
+    @Test
+    fun uiMode_parsesPreferencesCorrectly() {
+        assertEquals(UiMode.SPOTIFY, UiMode.fromPref(null))
+        assertEquals(UiMode.SPOTIFY, UiMode.fromPref("SPOTIFY"))
+        assertEquals(UiMode.YOUTUBE, UiMode.fromPref("YOUTUBE"))
     }
 }

@@ -5,6 +5,7 @@ import com.sonaflow.player.data.model.ExtractedMedia
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.TrackItem
 import com.sonaflow.player.data.model.VideoStreamOption
+import com.sonaflow.player.data.model.YouTubeCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -39,6 +40,7 @@ class YouTubeRepository {
     )
 
     private val streamCache = ConcurrentHashMap<String, CacheEntry>()
+    private val categoryFeedCache = ConcurrentHashMap<YouTubeCategory, List<TrackItem>>()
 
     @Volatile
     private var initialized = false
@@ -86,6 +88,13 @@ class YouTubeRepository {
             val combined = (arabicTracks.take(12) + globalTracks.take(12))
                 .distinctBy { it.videoId }
 
+            if (combined.isNotEmpty()) {
+                categoryFeedCache[YouTubeCategory.ALL] = combined
+            }
+            if (arabicTracks.isNotEmpty()) {
+                categoryFeedCache[YouTubeCategory.ARABIC_SONGS] = arabicTracks
+            }
+
             HomeFeedBundle(
                 featuredDaily = arabicTracks.firstOrNull() ?: globalTracks.firstOrNull(),
                 arabicHits = arabicTracks,
@@ -93,6 +102,46 @@ class YouTubeRepository {
                 latestAdditions = combined
             )
         }
+    }
+
+    suspend fun fetchYouTubeCategoryFeed(
+        category: YouTubeCategory,
+        forceRefresh: Boolean = false
+    ): List<TrackItem> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        if (!forceRefresh) {
+            categoryFeedCache[category]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
+
+        val items = when (category) {
+            YouTubeCategory.TRENDING -> {
+                runCatching {
+                    val kioskList = ServiceList.YouTube.kioskList
+                    val kioskId = kioskList.defaultKioskId
+                    val url = kioskList.getListLinkHandlerFactoryByType(kioskId).fromId(kioskId).url
+                    val info = KioskInfo.getInfo(ServiceList.YouTube, url)
+                    info.relatedItems.mapNotNull { it.toTrackItem() }
+                }.getOrDefault(emptyList()).ifEmpty {
+                    search(category.searchQuery)
+                }
+            }
+            else -> search(category.searchQuery)
+        }.distinctBy { it.videoId }
+
+        if (items.isNotEmpty()) {
+            categoryFeedCache[category] = items
+        }
+        items
+    }
+
+    suspend fun fetchRelatedFallback(track: TrackItem): List<TrackItem> = withContext(Dispatchers.IO) {
+        val query = listOf(track.channel, track.title.take(36))
+            .filter { it.isNotBlank() && it != "YouTube" }
+            .joinToString(" ")
+            .ifBlank { "أحدث أغاني عربية 2026" }
+        runCatching {
+            search(query).filter { it.videoId != track.videoId }.take(15)
+        }.getOrDefault(emptyList())
     }
 
     suspend fun search(query: String): List<TrackItem> = withContext(Dispatchers.IO) {
@@ -228,6 +277,17 @@ class YouTubeRepository {
             .map { it.toAudioOption() }
 
         val thumb = pickBestThumbnail(info.thumbnails, videoId)
+        val avatar = info.uploaderAvatars.orEmpty()
+            .filter { it.url.isNotBlank() }
+            .maxByOrNull { it.width.coerceAtLeast(it.height) }
+            ?.url
+            .orEmpty()
+        val related = info.relatedItems.orEmpty()
+            .filterIsInstance<StreamInfoItem>()
+            .mapNotNull { it.toTrackItem() }
+            .filter { it.videoId != videoId }
+            .distinctBy { it.videoId }
+            .take(20)
 
         return ExtractedMedia(
             videoId = videoId,
@@ -240,7 +300,9 @@ class YouTubeRepository {
             videoOnlyStreams = videoOnly,
             audioStreams = audio,
             hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() },
-            sourceEngine = "NewPipeExtractor"
+            sourceEngine = "NewPipeExtractor",
+            relatedTracks = related,
+            channelAvatarUrl = avatar
         )
     }
 
@@ -280,13 +342,19 @@ class YouTubeRepository {
 
     private fun StreamInfoItem.toTrackItem(): TrackItem? {
         val id = extractVideoId(url) ?: return null
+        val avatar = uploaderAvatars.orEmpty()
+            .filter { it.url.isNotBlank() }
+            .maxByOrNull { it.width.coerceAtLeast(it.height) }
+            ?.url
+            .orEmpty()
         return TrackItem(
             videoId = id,
             title = name.orEmpty().ifBlank { return null },
             channel = uploaderName.orEmpty().ifBlank { "YouTube" },
             durationSec = duration.coerceAtLeast(0L),
             viewsText = FormatUtils.formatViews(viewCount),
-            thumbnailUrl = pickBestThumbnail(thumbnails, id)
+            thumbnailUrl = pickBestThumbnail(thumbnails, id),
+            channelAvatarUrl = avatar
         )
     }
 

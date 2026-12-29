@@ -14,7 +14,7 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Top Bar: Orange Music Note + SonaFlow + Settings Button -->
+        <!-- Top Bar: Orange Music Note + SonaFlow + Quick UI Mode Switcher + Settings -->
         <LinearLayout
             android:id="@+id/topBar"
             android:layout_width="match_parent"
@@ -29,6 +29,7 @@
                 android:background="@drawable/bg_icon_badge_orange">
 
                 <ImageView
+                    android:id="@+id/ivTopBrandIcon"
                     android:layout_width="22dp"
                     android:layout_height="22dp"
                     android:layout_gravity="center"
@@ -39,18 +40,49 @@
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="10dp"
                 android:layout_weight="1"
                 android:letterSpacing="0.02"
                 android:text="@string/app_name"
                 android:textColor="@color/text_primary"
-                android:textSize="22sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
+
+            <!-- Quick UI Mode Switch Button (Spotify <-> YouTube) -->
+            <LinearLayout
+                android:id="@+id/btnTopUiMode"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_pill_dark"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <ImageView
+                    android:id="@+id/ivTopUiMode"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:src="@drawable/ic_youtube_play"
+                    app:tint="@color/citrus_orange" />
+
+                <TextView
+                    android:id="@+id/tvTopUiMode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="@string/ui_mode_youtube_title"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <FrameLayout
                 android:id="@+id/btnTopSettings"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="@drawable/bg_circle_espresso"
                 android:clickable="true"
                 android:focusable="true">
@@ -118,6 +150,7 @@
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
                     android:layout_height="2.5dp"
+                    android:layoutDirection="ltr"
                     android:max="1000"
                     android:progress="0"
                     android:progressBackgroundTint="#33FFFFFF"
@@ -210,7 +243,7 @@
             app:menu="@menu/bottom_nav_menu" />
     </LinearLayout>
 
-    <!-- ==================== LAYER 2: FULL PLAYER / PIP / FULLSCREEN OVERLAY ==================== -->
+    <!-- ==================== LAYER 2: FULL PLAYER / YOUTUBE WATCH / PIP / FULLSCREEN OVERLAY ==================== -->
     <LinearLayout
         android:id="@+id/playerOverlayContainer"
         android:layout_width="match_parent"
@@ -225,7 +258,7 @@
         <LinearLayout
             android:id="@+id/playerHeader"
             android:layout_width="match_parent"
-            android:layout_height="56dp"
+            android:layout_height="52dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="12dp">
@@ -252,7 +285,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/now_playing"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/tvPlayerStatusBadge"
@@ -264,18 +297,49 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <ImageView
-                android:id="@+id/btnPlayerMore"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+            <!-- Quick UI Mode Switch right inside Player/Watch header -->
+            <LinearLayout
+                android:id="@+id/btnPlayerUiModeSwitch"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/bg_pill_dark"
                 android:clickable="true"
                 android:focusable="true"
-                android:padding="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp">
+
+                <ImageView
+                    android:id="@+id/ivPlayerUiModeIcon"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:src="@drawable/ic_youtube_play"
+                    app:tint="@color/citrus_orange" />
+
+                <TextView
+                    android:id="@+id/tvPlayerUiModeText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:text="يوتيوب"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <ImageView
+                android:id="@+id/btnPlayerMore"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="6dp"
                 android:src="@drawable/ic_more_vert"
                 app:tint="@color/text_primary" />
         </LinearLayout>
 
-        <!-- Video / Audio-Only View Mode Toggle Pill -->
+        <!-- Video / Audio-Only View Mode Toggle Pill (Shown in Spotify Mode) -->
         <LinearLayout
             android:id="@+id/viewModeToggleContainer"
             android:layout_width="220dp"
@@ -314,14 +378,14 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Media Stage (Switches cleanly between 16:9 Rounded PlayerView & Spinning Vinyl, or expands 100% in PiP/Fullscreen) -->
+        <!-- Media Stage (Shared Single PlayerView across Spotify Mode, YouTube Watch Mode, PiP, & Fullscreen) -->
         <FrameLayout
             android:id="@+id/mediaStageContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingHorizontal="16dp">
 
-            <!-- Pure Native ExoPlayer Video Container (16:9 Rounded, ZERO YouTube UI) -->
+            <!-- Pure Native ExoPlayer Video Container (ZERO YouTube UI) -->
             <androidx.constraintlayout.widget.ConstraintLayout
                 android:id="@+id/videoAspectWrapper"
                 android:layout_width="match_parent"
@@ -356,7 +420,7 @@
                             app:surface_type="texture_view"
                             app:use_controller="false" />
 
-                        <!-- Minimal Corner Buttons on Video (Fullscreen & Exit Fullscreen / PiP) -->
+                        <!-- Minimal Corner Buttons on Video (PiP & Fullscreen) -->
                         <LinearLayout
                             android:id="@+id/videoCornerOverlay"
                             android:layout_width="wrap_content"
@@ -400,24 +464,28 @@
                             </FrameLayout>
                         </LinearLayout>
 
-                        <!-- Fullscreen Overlay Play/Pause + Exit Controls (visible only in fullscreen tap) -->
+                        <!-- FIXED Fullscreen Landscape Controls Bar (Strict LTR + max="1000") -->
                         <LinearLayout
                             android:id="@+id/fullscreenControlsBar"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_gravity="bottom"
-                            android:background="#B3000000"
+                            android:background="#CC0B0B0C"
                             android:gravity="center_vertical"
+                            android:layoutDirection="ltr"
                             android:orientation="horizontal"
-                            android:paddingHorizontal="16dp"
-                            android:paddingVertical="10dp"
+                            android:paddingHorizontal="20dp"
+                            android:paddingTop="12dp"
+                            android:paddingBottom="16dp"
                             android:visibility="gone">
 
                             <ImageView
                                 android:id="@+id/btnFsPlayPause"
-                                android:layout_width="36dp"
-                                android:layout_height="36dp"
-                                android:padding="4dp"
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:padding="5dp"
                                 android:src="@drawable/ic_pause"
                                 app:tint="@color/citrus_orange" />
 
@@ -426,32 +494,41 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="8dp"
+                                android:minWidth="38dp"
                                 android:text="0:00"
                                 android:textColor="@color/white"
-                                android:textSize="12sp" />
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
 
                             <SeekBar
                                 android:id="@+id/fsSeekBar"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginHorizontal="8dp"
+                                android:layout_marginHorizontal="10dp"
                                 android:layout_weight="1"
+                                android:layoutDirection="ltr"
+                                android:max="1000"
+                                android:progress="0"
+                                android:progressBackgroundTint="#4DFFFFFF"
                                 android:progressTint="@color/citrus_orange"
-                                android:thumbTint="@color/citrus_orange" />
+                                android:thumbTint="@color/citrus_orange_light" />
 
                             <TextView
                                 android:id="@+id/tvFsTotal"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:minWidth="38dp"
                                 android:text="0:00"
                                 android:textColor="@color/white"
-                                android:textSize="12sp" />
+                                android:textSize="13sp" />
 
                             <ImageView
                                 android:id="@+id/btnFsExit"
-                                android:layout_width="36dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="8dp"
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="10dp"
+                                android:clickable="true"
+                                android:focusable="true"
                                 android:padding="6dp"
                                 android:src="@drawable/ic_fullscreen_exit"
                                 app:tint="@color/white" />
@@ -500,7 +577,7 @@
             </FrameLayout>
         </FrameLayout>
 
-        <!-- Player Controls Section (Hidden in PiP & Fullscreen) -->
+        <!-- ==================== SPOTIFY PLAYER CONTROLS SECTION ==================== -->
         <androidx.core.widget.NestedScrollView
             android:id="@+id/playerControlsSection"
             android:layout_width="match_parent"
@@ -569,7 +646,7 @@
                     </FrameLayout>
                 </LinearLayout>
 
-                <!-- SeekBar + Timestamps (Explicit LTR for natural media scrubbing) -->
+                <!-- SeekBar + Timestamps (Explicit LTR) -->
                 <SeekBar
                     android:id="@+id/playerSeekBar"
                     android:layout_width="match_parent"
@@ -577,6 +654,7 @@
                     android:layout_marginTop="16dp"
                     android:layoutDirection="ltr"
                     android:max="1000"
+                    android:progress="0"
                     android:progressBackgroundTint="#38FFFFFF"
                     android:progressTint="@color/citrus_orange"
                     android:thumbTint="@color/citrus_orange_light" />
@@ -610,7 +688,7 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
-                <!-- Main Transport Controls (LTR order: Shuffle, Prev, Play/Pause, Next, Repeat) -->
+                <!-- Main Transport Controls -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -689,7 +767,6 @@
                     android:gravity="center"
                     android:orientation="horizontal">
 
-                    <!-- Quality Selector Button -->
                     <LinearLayout
                         android:id="@+id/btnPlayerQuality"
                         android:layout_width="0dp"
@@ -722,7 +799,6 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Download Button -->
                     <LinearLayout
                         android:id="@+id/btnPlayerDownload"
                         android:layout_width="0dp"
@@ -752,7 +828,6 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Fullscreen Button -->
                     <LinearLayout
                         android:id="@+id/btnPlayerFullscreen"
                         android:layout_width="0dp"
@@ -868,6 +943,424 @@
 
             </LinearLayout>
         </androidx.core.widget.NestedScrollView>
+
+        <!-- ==================== YOUTUBE WATCH SCREEN SECTION ==================== -->
+        <LinearLayout
+            android:id="@+id/youtubeWatchSection"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <!-- Inline LTR Transport + Scrubber Bar right below pinned 16:9 PlayerView -->
+            <LinearLayout
+                android:id="@+id/ytWatchScrubberBar"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:background="#17100B"
+                android:gravity="center_vertical"
+                android:layoutDirection="ltr"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp">
+
+                <ImageView
+                    android:id="@+id/btnYtWatchPrev"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_skip_previous"
+                    app:tint="@color/text_primary" />
+
+                <ImageView
+                    android:id="@+id/btnYtWatchPlayPause"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_play"
+                    app:tint="@color/citrus_orange" />
+
+                <ImageView
+                    android:id="@+id/btnYtWatchNext"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_skip_next"
+                    app:tint="@color/text_primary" />
+
+                <TextView
+                    android:id="@+id/tvYtWatchCurrent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:text="0:00"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp" />
+
+                <SeekBar
+                    android:id="@+id/ytWatchSeekBar"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="4dp"
+                    android:layout_weight="1"
+                    android:layoutDirection="ltr"
+                    android:max="1000"
+                    android:progress="0"
+                    android:progressBackgroundTint="#40FFFFFF"
+                    android:progressTint="@color/citrus_orange"
+                    android:thumbTint="@color/citrus_orange_light" />
+
+                <TextView
+                    android:id="@+id/tvYtWatchTotal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0:00"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+
+                <ImageView
+                    android:id="@+id/btnYtWatchFsInline"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginStart="4dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:padding="6dp"
+                    android:src="@drawable/ic_fullscreen"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
+
+            <!-- Scrollable Watch Body: Title, Channel, Horizontal Action Pills, & Related Videos -->
+            <androidx.core.widget.NestedScrollView
+                android:id="@+id/ytWatchScrollView"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:paddingBottom="28dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <!-- Title & Views / Quality Metadata -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="16dp"
+                        android:paddingTop="12dp">
+
+                        <TextView
+                            android:id="@+id/tvYtWatchTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:lineSpacingExtra="2dp"
+                            android:maxLines="3"
+                            android:textColor="@color/text_primary"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvYtWatchStats"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <!-- Channel Row -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="36dp"
+                                android:layout_height="36dp"
+                                android:background="@drawable/bg_circle_espresso">
+
+                                <TextView
+                                    android:id="@+id/tvYtWatchAvatarInitial"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent"
+                                    android:gravity="center"
+                                    android:text="S"
+                                    android:textColor="@color/citrus_orange"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.imageview.ShapeableImageView
+                                    android:id="@+id/ivYtWatchAvatar"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent"
+                                    android:scaleType="centerCrop"
+                                    app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.Full" />
+                            </FrameLayout>
+
+                            <TextView
+                                android:id="@+id/tvYtWatchChannel"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginHorizontal="10dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:textColor="@color/text_primary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnYtWatchAudioVinylToggle"
+                                android:layout_width="wrap_content"
+                                android:layout_height="32dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:paddingHorizontal="12dp"
+                                android:text="وضع الصوت"
+                                android:textColor="@color/citrus_orange_light"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Horizontal Scrollable Action Pills (Favorites, Download, Quality, PiP, Background Audio, Fullscreen) -->
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:clipToPadding="false"
+                        android:paddingHorizontal="16dp"
+                        android:scrollbars="none">
+
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <!-- المفضلة -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionFavorite"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="8dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:id="@+id/ivYtActionFavorite"
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:src="@drawable/ic_heart_outline"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="@string/yt_action_favorite"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- تحميل -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionDownload"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="8dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:src="@drawable/ic_download"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="@string/action_download"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- الجودة -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionQuality"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="8dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:src="@drawable/ic_quality"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:id="@+id/tvYtActionQuality"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="الجودة: تلقائي"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- نافذة صغيرة PiP -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionPip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="8dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:id="@+id/ivYtActionPip"
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:src="@drawable/ic_pip"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:id="@+id/tvYtActionPip"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="@string/yt_action_pip"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- صوت بالخلفية -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionBgAudio"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="8dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:id="@+id/ivYtActionBgAudio"
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:src="@drawable/ic_headphones"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:id="@+id/tvYtActionBgAudio"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="@string/yt_action_bg_audio"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- ملء الشاشة -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionFullscreen"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:src="@drawable/ic_fullscreen"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="@string/action_fullscreen"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </HorizontalScrollView>
+
+                    <!-- Divider -->
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="14dp"
+                        android:background="@color/surface_stroke_subtle" />
+
+                    <!-- "فيديوهات مقترحة" (Up Next / Related Videos) -->
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="16dp"
+                        android:paddingTop="14dp"
+                        android:paddingBottom="10dp"
+                        android:text="@string/yt_related_videos"
+                        android:textColor="@color/text_primary"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvYtRelatedVideos"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:nestedScrollingEnabled="false"
+                        android:paddingHorizontal="12dp" />
+
+                </LinearLayout>
+            </androidx.core.widget.NestedScrollView>
+        </LinearLayout>
+
     </LinearLayout>
 
 </FrameLayout>

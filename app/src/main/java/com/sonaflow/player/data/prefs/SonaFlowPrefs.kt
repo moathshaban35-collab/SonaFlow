@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.sonaflow.player.data.model.BackgroundMode
 import com.sonaflow.player.data.model.QualityOption
+import com.sonaflow.player.data.model.UiMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +13,11 @@ class SonaFlowPrefs(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _uiMode = MutableStateFlow(
+        UiMode.fromPref(prefs.getString(KEY_UI_MODE, UiMode.SPOTIFY.prefValue))
+    )
+    val uiModeFlow: StateFlow<UiMode> = _uiMode.asStateFlow()
 
     private val _backgroundMode = MutableStateFlow(
         BackgroundMode.fromPref(prefs.getString(KEY_BG_MODE, BackgroundMode.AUDIO.prefValue))
@@ -22,6 +28,13 @@ class SonaFlowPrefs(context: Context) {
         QualityOption.fromPref(prefs.getString(KEY_DEFAULT_QUALITY, QualityOption.AUTO.prefValue))
     )
     val defaultQualityFlow: StateFlow<QualityOption> = _defaultQuality.asStateFlow()
+
+    var uiMode: UiMode
+        get() = _uiMode.value
+        set(value) {
+            prefs.edit().putString(KEY_UI_MODE, value.prefValue).apply()
+            _uiMode.value = value
+        }
 
     var backgroundMode: BackgroundMode
         get() = _backgroundMode.value
@@ -45,6 +58,7 @@ class SonaFlowPrefs(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "sonaflow_prefs"
+        private const val KEY_UI_MODE = "ui_mode"
         private const val KEY_BG_MODE = "background_mode"
         private const val KEY_DEFAULT_QUALITY = "default_quality"
         private const val KEY_AUDIO_ONLY_VIEW = "prefer_audio_only_view"

@@ -78,4 +78,16 @@
     <string name="pip_play">تشغيل</string>
     <string name="pip_pause">إيقاف مؤقت</string>
     <string name="pip_next">التالي</string>
+
+    <!-- UI Mode Switcher & YouTube Mode -->
+    <string name="ui_mode_section_title">شكل الواجهة (UI Mode)</string>
+    <string name="ui_mode_section_subtitle">بدّل بحرية بين واجهة سبوتيفاي الموسيقية وواجهة يوتيوب الكلاسيكية بدون توقف التشغيل</string>
+    <string name="ui_mode_spotify_title">واجهة سبوتيفاي</string>
+    <string name="ui_mode_spotify_desc">تصميم موسيقي داكن مع مزيجك المنعش والبطاقات السريعة</string>
+    <string name="ui_mode_youtube_title">واجهة يوتيوب</string>
+    <string name="ui_mode_youtube_desc">تصميم يوتيوب الكلاسيكي ببطاقات فيديو 16:9 كاملة وفيديوهات مقترحة</string>
+    <string name="yt_related_videos">فيديوهات مقترحة</string>
+    <string name="yt_action_favorite">المفضلة</string>
+    <string name="yt_action_pip">نافذة صغيرة</string>
+    <string name="yt_action_bg_audio">صوت بالخلفية</string>
 </resources>

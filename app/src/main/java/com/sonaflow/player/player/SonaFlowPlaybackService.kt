@@ -391,10 +391,12 @@ class SonaFlowPlaybackService : MediaSessionService() {
             try {
                 val extracted = app.youtubeRepository.extractStreams(track.videoId, forceRefresh)
                 val updatedTrack = track.copy(
-                    title = if (track.title.isBlank() || track.title == track.videoId) extracted.title else track.title,
-                    channel = if (track.channel.isBlank()) extracted.channel else track.channel,
+                    title = if (track.title.isBlank() || track.title == track.videoId || track.title == "جاري التحميل...") extracted.title else track.title,
+                    channel = if (track.channel.isBlank() || track.channel == "YouTube") extracted.channel else track.channel,
                     durationSec = if (track.durationSec <= 0L) extracted.durationSec else track.durationSec,
-                    thumbnailUrl = track.thumbnailUrl.ifBlank { extracted.thumbnailUrl }
+                    viewsText = track.viewsText.ifBlank { com.sonaflow.player.data.model.FormatUtils.formatViews(extracted.viewCount) },
+                    thumbnailUrl = track.thumbnailUrl.ifBlank { extracted.thumbnailUrl },
+                    channelAvatarUrl = track.channelAvatarUrl.ifBlank { extracted.channelAvatarUrl }
                 )
 
                 val resolved = extracted.selectStreamsForPlayback(quality)
@@ -403,6 +405,11 @@ class SonaFlowPlaybackService : MediaSessionService() {
                     it.copy(
                         currentTrack = updatedTrack,
                         extractedMedia = extracted,
+                        relatedTracks = if (extracted.relatedTracks.isNotEmpty()) {
+                            extracted.relatedTracks
+                        } else {
+                            it.queue.filter { q -> q.videoId != updatedTrack.videoId }
+                        },
                         activeQuality = quality,
                         displayResolution = resolved.displayResolution,
                         isLoadingStream = false,
@@ -413,6 +420,20 @@ class SonaFlowPlaybackService : MediaSessionService() {
 
                 applyResolvedStream(updatedTrack, resolved, startPositionMs, autoPlay)
                 recordHistory(updatedTrack)
+
+                // If primary stream extraction returned no related items (e.g. InnerTube fallback), fetch asynchronously
+                if (extracted.relatedTracks.isEmpty()) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val fallbackRelated = app.youtubeRepository.fetchRelatedFallback(updatedTrack)
+                        if (fallbackRelated.isNotEmpty() &&
+                            PlaybackStateHolder.state.value.currentTrack?.videoId == updatedTrack.videoId
+                        ) {
+                            PlaybackStateHolder.updateState {
+                                it.copy(relatedTracks = fallbackRelated)
+                            }
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 // If network fails, check if the user already has a local offline download for this video!
                 val offlineEntity = runCatching {

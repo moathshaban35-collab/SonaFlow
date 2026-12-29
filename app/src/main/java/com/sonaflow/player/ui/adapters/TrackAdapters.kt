@@ -17,6 +17,7 @@ import com.sonaflow.player.databinding.ItemDownloadBinding
 import com.sonaflow.player.databinding.ItemSuggestionBinding
 import com.sonaflow.player.databinding.ItemTrackCarouselBinding
 import com.sonaflow.player.databinding.ItemTrackVerticalBinding
+import com.sonaflow.player.databinding.ItemYoutubeVideoBinding
 
 private val TRACK_DIFF = object : DiffUtil.ItemCallback<TrackItem>() {
     override fun areItemsTheSame(oldItem: TrackItem, newItem: TrackItem): Boolean =
@@ -250,3 +251,66 @@ class SuggestionAdapter(
         holder.binding.root.setOnClickListener { onClick(text) }
     }
 }
+
+class YouTubeFeedAdapter(
+    private val onTrackClick: (TrackItem, List<TrackItem>, Int) -> Unit,
+    private val onMoreClick: (TrackItem) -> Unit
+) : ListAdapter<TrackItem, YouTubeFeedAdapter.VH>(TRACK_DIFF) {
+
+    inner class VH(val binding: ItemYoutubeVideoBinding) : RecyclerView.ViewHolder(binding.root)
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val binding = ItemYoutubeVideoBinding.inflate(
+            LayoutInflater.from(parent.context), parent, false
+        )
+        return VH(binding)
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val item = getItem(position)
+        with(holder.binding) {
+            tvYtTitle.text = item.title
+            val metaParts = listOf(item.channel, item.viewsText).filter { it.isNotBlank() }
+            tvYtMeta.text = metaParts.joinToString(" • ")
+
+            val dur = FormatUtils.formatDuration(item.durationSec)
+            tvYtDuration.text = dur
+            tvYtDuration.isVisible = item.durationSec > 0L
+
+            ivYtThumb.load(item.thumbnailUrl) {
+                crossfade(true)
+                placeholder(R.drawable.bg_thumb_placeholder)
+                error(R.drawable.bg_thumb_placeholder)
+            }
+
+            val initial = item.channel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+            tvYtAvatarInitial.text = initial
+            if (item.channelAvatarUrl.isNotBlank()) {
+                ivYtAvatar.isVisible = true
+                ivYtAvatar.load(item.channelAvatarUrl) {
+                    crossfade(true)
+                    listener(
+                        onError = { _, _ -> ivYtAvatar.isVisible = false }
+                    )
+                }
+            } else {
+                ivYtAvatar.setImageDrawable(null)
+                ivYtAvatar.isVisible = false
+            }
+
+            root.setOnClickListener {
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION) {
+                    onTrackClick(getItem(idx), currentList, idx)
+                }
+            }
+            btnYtMore.setOnClickListener {
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION) {
+                    onMoreClick(getItem(idx))
+                }
+            }
+        }
+    }
+}
+

@@ -2,6 +2,32 @@ package com.sonaflow.player.data.model
 
 import java.util.Locale
 
+enum class UiMode(
+    val prefValue: String,
+    val arabicLabel: String,
+    val shortLabel: String
+) {
+    SPOTIFY("SPOTIFY", "واجهة سبوتيفاي", "سبوتيفاي"),
+    YOUTUBE("YOUTUBE", "واجهة يوتيوب", "يوتيوب");
+
+    companion object {
+        fun fromPref(value: String?): UiMode =
+            entries.firstOrNull { it.prefValue == value } ?: SPOTIFY
+    }
+}
+
+enum class YouTubeCategory(
+    val arabicLabel: String,
+    val searchQuery: String
+) {
+    ALL("الكل", "أحدث أغاني وفيديوهات عربية وعالمية 2026"),
+    MUSIC("موسيقى", "top arabic and global music videos 2026"),
+    TRENDING("ترند", "ترند يوتيوب اليوم مصر والعالم العربي"),
+    PODCAST("بودكاست", "بودكاست عربي مميز 2026"),
+    ARABIC_SONGS("أغاني عربية", "أحدث أغاني عربية 2026 official music video"),
+    LIVE("مباشر", "بث مباشر موسيقى هادئة lofi radio live")
+}
+
 enum class BackgroundMode(val prefValue: String, val arabicLabel: String) {
     PIP("PIP", "نافذة عائمة (PiP)"),
     AUDIO("AUDIO", "صوت في الخلفية");
@@ -60,7 +86,8 @@ data class TrackItem(
     val thumbnailUrl: String,
     val localFilePath: String? = null,
     val localMediaType: DownloadMediaType? = null,
-    val qualityBadge: String? = null
+    val qualityBadge: String? = null,
+    val channelAvatarUrl: String = ""
 ) {
     val isOffline: Boolean get() = !localFilePath.isNullOrBlank()
     val youtubeUrl: String get() = "https://www.youtube.com/watch?v=$videoId"
@@ -143,7 +170,9 @@ data class ExtractedMedia(
     val videoOnlyStreams: List<VideoStreamOption>,
     val audioStreams: List<AudioStreamOption>,
     val hlsUrl: String? = null,
-    val sourceEngine: String = "NewPipeExtractor"
+    val sourceEngine: String = "NewPipeExtractor",
+    val relatedTracks: List<TrackItem> = emptyList(),
+    val channelAvatarUrl: String = ""
 ) {
     fun bestAudio(preferM4a: Boolean = true): AudioStreamOption? {
         if (audioStreams.isEmpty()) return null
@@ -443,5 +472,33 @@ object FormatUtils {
             mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
             else -> String.format(Locale.US, "%.0f KB", kb)
         }
+    }
+}
+
+object SeekBarMath {
+    const val SEEK_BAR_MAX = 1000
+    private const val TIME_UNSET = Long.MIN_VALUE + 1
+
+    fun isValidDuration(durationMs: Long): Boolean =
+        durationMs > 0L && durationMs != TIME_UNSET
+
+    fun computeProgress(
+        positionMs: Long,
+        durationMs: Long,
+        max: Int = SEEK_BAR_MAX
+    ): Int {
+        if (!isValidDuration(durationMs) || max <= 0) return 0
+        val clampedPos = positionMs.coerceIn(0L, durationMs)
+        return ((clampedPos * max.toLong()) / durationMs).toInt().coerceIn(0, max)
+    }
+
+    fun computeTargetPositionMs(
+        progress: Int,
+        durationMs: Long,
+        max: Int = SEEK_BAR_MAX
+    ): Long {
+        if (!isValidDuration(durationMs) || max <= 0) return 0L
+        val clampedProgress = progress.coerceIn(0, max)
+        return ((durationMs * clampedProgress.toLong()) / max.toLong()).coerceIn(0L, durationMs)
     }
 }

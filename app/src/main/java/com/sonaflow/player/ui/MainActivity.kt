@@ -63,7 +63,10 @@ import com.sonaflow.player.data.model.BackgroundMode
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.QualityOption
+import com.sonaflow.player.data.model.SeekBarMath
 import com.sonaflow.player.data.model.TrackItem
+import com.sonaflow.player.data.model.UiMode
+import com.sonaflow.player.data.model.YouTubeCategory
 import com.sonaflow.player.databinding.ActivityMainBinding
 import com.sonaflow.player.databinding.SheetDownloadBinding
 import com.sonaflow.player.databinding.SheetQualityBinding
@@ -76,6 +79,7 @@ import com.sonaflow.player.ui.adapters.CarouselTrackAdapter
 import com.sonaflow.player.ui.adapters.DownloadAdapter
 import com.sonaflow.player.ui.adapters.SuggestionAdapter
 import com.sonaflow.player.ui.adapters.VerticalTrackAdapter
+import com.sonaflow.player.ui.adapters.YouTubeFeedAdapter
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -92,18 +96,22 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var recentAdapter: CarouselTrackAdapter
     private lateinit var latestAdapter: VerticalTrackAdapter
+    private lateinit var youtubeFeedAdapter: YouTubeFeedAdapter
+    private lateinit var ytRelatedAdapter: VerticalTrackAdapter
     private lateinit var searchResultsAdapter: VerticalTrackAdapter
     private lateinit var suggestionAdapter: SuggestionAdapter
     private lateinit var libraryTracksAdapter: VerticalTrackAdapter
     private lateinit var downloadAdapter: DownloadAdapter
 
     private var homeFeedTracks: List<TrackItem> = emptyList()
+    private var youtubeFeedTracks: List<TrackItem> = emptyList()
     private var dailyFeaturedTrack: TrackItem? = null
     private var favoritesList: List<TrackItem> = emptyList()
     private var historyList: List<TrackItem> = emptyList()
     private var downloadsList: List<DownloadEntity> = emptyList()
 
     private var activeLibrarySubTab = LibrarySubTab.FAVORITES
+    private var selectedYouTubeCategory = YouTubeCategory.ALL
     private var isPlayerExpanded = false
     private var isAudioOnlyView = false
     private var isFullscreen = false
@@ -112,9 +120,11 @@ class MainActivity : AppCompatActivity() {
 
     private var suggestionJob: Job? = null
     private var searchJob: Job? = null
+    private var ytCategoryJob: Job? = null
     private var progressUpdaterJob: Job? = null
 
     private enum class LibrarySubTab { FAVORITES, HISTORY, DOWNLOADS }
+    private enum class VideoStageStyle { SPOTIFY_CARD, YOUTUBE_EDGE_TO_EDGE, FULL_BLEED }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -132,8 +142,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Single source of truth for Play/Pause/Resume state across Player, Mini-Player,
-     * Fullscreen overlay, Spinning Vinyl animation, and PiP RemoteAction icons.
+     * Single source of truth for Play/Pause/Resume state across Spotify Player, YouTube Watch,
+     * Mini-Player, Fullscreen overlay, Spinning Vinyl animation, and PiP RemoteAction icons.
      */
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -190,6 +200,7 @@ class MainActivity : AppCompatActivity() {
         startProgressUpdater()
         reattachVideoSurfaceIfNeeded()
         syncPlayPauseUi(mediaController?.isPlaying == true)
+        updateSeekProgressOnce()
         updatePipParams()
     }
 
@@ -203,7 +214,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         // When Background Audio-Only mode is active and user leaves the app (not entering PiP),
-        // detach the video surface so playback stays smooth and battery-efficient in MediaSessionService!
+        // detach the video surface so playback stays smooth and battery-efficient in MediaSessionService.
         if (!isInPictureInPictureMode && app.prefs.backgroundMode == BackgroundMode.AUDIO) {
             binding.playerView.player = null
         }
@@ -279,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         binding.ivPlayerPlayPause.setImageResource(iconRes)
         binding.ivMiniPlayPause.setImageResource(iconRes)
         binding.btnFsPlayPause.setImageResource(iconRes)
+        binding.btnYtWatchPlayPause.setImageResource(iconRes)
         binding.citrusVinylView.setSpinning(isPlaying && isAudioOnlyView && isPlayerExpanded && !isInPictureInPictureMode)
     }
 
@@ -300,9 +312,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // If user selected an offline Audio-Only download, automatically show spinning vinyl view
+        // In YouTube Mode default to Video view unless user picked an offline Audio-Only download
         if (track.isOffline && track.localMediaType == DownloadMediaType.AUDIO) {
             setPlayerViewMode(audioOnly = true)
+        } else if (app.prefs.uiMode == UiMode.YOUTUBE) {
+            setPlayerViewMode(audioOnly = false)
         } else if (app.prefs.defaultQuality == QualityOption.AUDIO_ONLY && !track.isOffline) {
             setPlayerViewMode(audioOnly = true)
         }
@@ -346,6 +360,79 @@ class MainActivity : AppCompatActivity() {
                 mediaController?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
             }
         }
+    }
+
+    // ==================== UI MODE SWITCHING (SPOTIFY <-> YOUTUBE) ====================
+
+    private fun toggleUiMode() {
+        val next = if (app.prefs.uiMode == UiMode.SPOTIFY) UiMode.YOUTUBE else UiMode.SPOTIFY
+        app.prefs.uiMode = next
+        Toast.makeText(this, "تم التبديل إلى ${next.arabicLabel}", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Switches smoothly between Spotify-style UI and YouTube-style UI without interrupting
+     * active audio/video playback or recreating PlayerView.
+     */
+    private fun applyUiMode(mode: UiMode) {
+        val isYoutube = mode == UiMode.YOUTUBE
+
+        // 1. Top Bar quick switch button shows the mode user can switch to
+        if (isYoutube) {
+            binding.ivTopBrandIcon.setImageResource(R.drawable.ic_youtube_play)
+            binding.ivTopUiMode.setImageResource(R.drawable.ic_music_note)
+            binding.tvTopUiMode.text = getString(R.string.ui_mode_spotify_title)
+            binding.ivPlayerUiModeIcon.setImageResource(R.drawable.ic_music_note)
+            binding.tvPlayerUiModeText.text = UiMode.SPOTIFY.shortLabel
+        } else {
+            binding.ivTopBrandIcon.setImageResource(R.drawable.ic_music_note)
+            binding.ivTopUiMode.setImageResource(R.drawable.ic_youtube_play)
+            binding.tvTopUiMode.text = getString(R.string.ui_mode_youtube_title)
+            binding.ivPlayerUiModeIcon.setImageResource(R.drawable.ic_youtube_play)
+            binding.tvPlayerUiModeText.text = UiMode.YOUTUBE.shortLabel
+        }
+
+        // 2. Settings / الخلفية UI Mode Cards
+        val bg = binding.includeTabBackground
+        bg.optionUiSpotify.setBackgroundResource(
+            if (!isYoutube) R.drawable.bg_espresso_card_selected else R.drawable.bg_espresso_card
+        )
+        bg.optionUiYoutube.setBackgroundResource(
+            if (isYoutube) R.drawable.bg_espresso_card_selected else R.drawable.bg_espresso_card
+        )
+        bg.ivCheckUiSpotify.isVisible = !isYoutube
+        bg.ivCheckUiYoutube.isVisible = isYoutube
+
+        // 3. Home Tab: Spotify Home vs YouTube Feed
+        binding.includeTabHome.spotifyHomeContainer.isVisible = !isYoutube
+        binding.includeTabHome.youtubeHomeContainer.isVisible = isYoutube
+        if (isYoutube && youtubeFeedTracks.isEmpty()) {
+            loadYouTubeCategory(selectedYouTubeCategory, forceRefresh = false)
+        }
+
+        // 4. Player / Watch Screen layout (only if not currently in PiP or Fullscreen)
+        if (!isInPictureInPictureMode && !isFullscreen) {
+            applyNormalPlayerModeLayout(mode)
+        }
+    }
+
+    private fun applyNormalPlayerModeLayout(mode: UiMode) {
+        val isYoutube = mode == UiMode.YOUTUBE
+        binding.playerHeader.isVisible = true
+        binding.viewModeToggleContainer.isVisible = !isYoutube
+        binding.playerControlsSection.isVisible = !isYoutube
+        binding.youtubeWatchSection.isVisible = isYoutube
+        binding.videoCornerOverlay.isVisible = true
+        binding.fullscreenControlsBar.isVisible = false
+
+        applyVideoStageStyle(
+            if (isYoutube) VideoStageStyle.YOUTUBE_EDGE_TO_EDGE else VideoStageStyle.SPOTIFY_CARD
+        )
+        binding.videoAspectWrapper.isVisible = !isAudioOnlyView
+        binding.vinylStageContainer.isVisible = isAudioOnlyView
+        binding.btnYtWatchAudioVinylToggle.text = if (isAudioOnlyView) "عرض الفيديو" else "وضع الصوت"
+        reattachVideoSurfaceIfNeeded()
+        updateSeekProgressOnce()
     }
 
     // ==================== PICTURE-IN-PICTURE & BACKGROUND MODES ====================
@@ -430,7 +517,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "شغّل مقطعاً أولاً للدخول في النافذة العائمة", Toast.LENGTH_SHORT).show()
             return
         }
-        // Ensure video surface is attached before entering PiP
         binding.playerOverlayContainer.isVisible = true
         binding.videoAspectWrapper.isVisible = true
         binding.vinylStageContainer.isVisible = false
@@ -442,7 +528,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Fallback for Android 8-11 (API 26-30) and non-autoEnter triggers when PIP mode is selected
         if (app.prefs.backgroundMode == BackgroundMode.PIP &&
             mediaController?.isPlaying == true &&
             PlaybackStateHolder.state.value.currentTrack != null &&
@@ -464,15 +549,15 @@ class MainActivity : AppCompatActivity() {
             binding.playerHeader.isVisible = false
             binding.viewModeToggleContainer.isVisible = false
             binding.playerControlsSection.isVisible = false
+            binding.youtubeWatchSection.isVisible = false
             binding.videoCornerOverlay.isVisible = false
             binding.fullscreenControlsBar.isVisible = false
             binding.vinylStageContainer.isVisible = false
             binding.videoAspectWrapper.isVisible = true
             binding.citrusVinylView.setSpinning(false)
             binding.playerView.player = mediaController
-            applyVideoStageFullBleed(fullBleed = true)
+            applyVideoStageStyle(VideoStageStyle.FULL_BLEED)
         } else {
-            // Restore normal UI or fullscreen UI seamlessly
             if (isFullscreen) {
                 applyFullscreenUiState(true)
             } else {
@@ -481,14 +566,9 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     isPlayerExpanded = true
                 }
-                applyVideoStageFullBleed(fullBleed = false)
                 binding.appShellContainer.isVisible = true
-                binding.playerHeader.isVisible = true
-                binding.viewModeToggleContainer.isVisible = true
-                binding.playerControlsSection.isVisible = true
-                binding.videoCornerOverlay.isVisible = true
-                binding.fullscreenControlsBar.isVisible = false
                 binding.playerOverlayContainer.isVisible = isPlayerExpanded
+                applyNormalPlayerModeLayout(app.prefs.uiMode)
                 setPlayerViewMode(isAudioOnlyView)
             }
             updatePipParams()
@@ -496,33 +576,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Expands or restores the PlayerView container between 100% full-bleed (PiP / Fullscreen)
-     * and the rounded 16:9 card inside the Player screen.
+     * Shapes the shared PlayerView container cleanly for Spotify rounded 16:9 card,
+     * YouTube edge-to-edge 16:9 watch player, or 100% full-bleed PiP / Fullscreen.
      */
-    private fun applyVideoStageFullBleed(fullBleed: Boolean) {
+    private fun applyVideoStageStyle(style: VideoStageStyle) {
         val stageLp = binding.mediaStageContainer.layoutParams as LinearLayout.LayoutParams
         val wrapperLp = binding.videoAspectWrapper.layoutParams
         val cardLp = binding.videoCardContainer.layoutParams as ConstraintLayout.LayoutParams
 
-        if (fullBleed) {
-            binding.mediaStageContainer.setPadding(0, 0, 0, 0)
-            stageLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-            stageLp.height = ViewGroup.LayoutParams.MATCH_PARENT
-            wrapperLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-            wrapperLp.height = ViewGroup.LayoutParams.MATCH_PARENT
-            cardLp.dimensionRatio = null
-            binding.videoCardContainer.radius = 0f
-            binding.videoCardContainer.strokeWidth = 0
-        } else {
-            val hPad = dpToPx(16)
-            binding.mediaStageContainer.setPadding(hPad, 0, hPad, 0)
-            stageLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-            stageLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-            wrapperLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-            wrapperLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-            cardLp.dimensionRatio = "16:9"
-            binding.videoCardContainer.radius = dpToPx(18).toFloat()
-            binding.videoCardContainer.strokeWidth = dpToPx(1)
+        when (style) {
+            VideoStageStyle.FULL_BLEED -> {
+                binding.mediaStageContainer.setPadding(0, 0, 0, 0)
+                stageLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                stageLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                wrapperLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                wrapperLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                cardLp.dimensionRatio = null
+                binding.videoCardContainer.radius = 0f
+                binding.videoCardContainer.strokeWidth = 0
+            }
+
+            VideoStageStyle.YOUTUBE_EDGE_TO_EDGE -> {
+                binding.mediaStageContainer.setPadding(0, 0, 0, 0)
+                stageLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                stageLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                wrapperLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                wrapperLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                cardLp.dimensionRatio = "16:9"
+                binding.videoCardContainer.radius = 0f
+                binding.videoCardContainer.strokeWidth = 0
+            }
+
+            VideoStageStyle.SPOTIFY_CARD -> {
+                val hPad = dpToPx(16)
+                binding.mediaStageContainer.setPadding(hPad, 0, hPad, 0)
+                stageLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                stageLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                wrapperLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                wrapperLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                cardLp.dimensionRatio = "16:9"
+                binding.videoCardContainer.radius = dpToPx(18).toFloat()
+                binding.videoCardContainer.strokeWidth = dpToPx(1)
+            }
         }
 
         binding.mediaStageContainer.layoutParams = stageLp
@@ -530,7 +625,7 @@ class MainActivity : AppCompatActivity() {
         binding.videoCardContainer.layoutParams = cardLp
     }
 
-    // ==================== FULLSCREEN MODE ====================
+    // ==================== FULLSCREEN MODE (WITH FIXED LTR SEEKBAR) ====================
 
     private fun toggleFullscreen() {
         if (isAudioOnlyView) {
@@ -553,31 +648,38 @@ class MainActivity : AppCompatActivity() {
             binding.playerHeader.isVisible = false
             binding.viewModeToggleContainer.isVisible = false
             binding.playerControlsSection.isVisible = false
+            binding.youtubeWatchSection.isVisible = false
             binding.vinylStageContainer.isVisible = false
             binding.videoAspectWrapper.isVisible = true
             binding.videoCornerOverlay.isVisible = false
             binding.fullscreenControlsBar.isVisible = true
+
+            // Enforce LTR direction & 0..1000 max before syncing immediate progress
+            binding.fullscreenControlsBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            binding.fsSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            binding.fsSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+
             binding.playerView.player = mediaController
-            applyVideoStageFullBleed(fullBleed = true)
+            applyVideoStageStyle(VideoStageStyle.FULL_BLEED)
+            syncPlayPauseUi(mediaController?.isPlaying == true)
+            updateSeekProgressOnce()
+            startProgressUpdater()
         } else {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             insetsController.show(WindowInsetsCompat.Type.systemBars())
 
-            applyVideoStageFullBleed(fullBleed = false)
             binding.appShellContainer.isVisible = true
-            binding.playerHeader.isVisible = true
-            binding.viewModeToggleContainer.isVisible = true
-            binding.playerControlsSection.isVisible = true
-            binding.videoCornerOverlay.isVisible = true
-            binding.fullscreenControlsBar.isVisible = false
             binding.playerOverlayContainer.isVisible = isPlayerExpanded
+            applyNormalPlayerModeLayout(app.prefs.uiMode)
             setPlayerViewMode(isAudioOnlyView)
+            updateSeekProgressOnce()
         }
     }
 
     // ==================== TAB NAVIGATION & SCREENS ====================
 
     private fun setupBottomNavigation() {
+        binding.btnTopUiMode.setOnClickListener { toggleUiMode() }
         binding.btnTopSettings.setOnClickListener {
             binding.bottomNav.selectedItemId = R.id.nav_background
         }
@@ -598,6 +700,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupHomeTab() {
         val home = binding.includeTabHome
 
+        // --- Spotify Home Adapters ---
         recentAdapter = CarouselTrackAdapter { track, list, index ->
             playTrackFromList(track, list, index)
         }
@@ -612,11 +715,26 @@ class MainActivity : AppCompatActivity() {
         home.rvLatestList.layoutManager = LinearLayoutManager(this)
         home.rvLatestList.adapter = latestAdapter
 
+        // --- YouTube Home Adapter & Category Chips ---
+        youtubeFeedAdapter = YouTubeFeedAdapter(
+            onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
+            onMoreClick = { track -> showTrackMenuSheet(track) }
+        )
+        home.rvYoutubeFeed.layoutManager = LinearLayoutManager(this)
+        home.rvYoutubeFeed.adapter = youtubeFeedAdapter
+        renderYouTubeCategoryChips()
+
         home.homeSwipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.citrus_orange))
         home.homeSwipeRefresh.setProgressBackgroundColorSchemeColor(
             ContextCompat.getColor(this, R.color.surface_card_elevated)
         )
-        home.homeSwipeRefresh.setOnRefreshListener { loadHomeFeeds() }
+        home.homeSwipeRefresh.setOnRefreshListener {
+            if (app.prefs.uiMode == UiMode.YOUTUBE) {
+                loadYouTubeCategory(selectedYouTubeCategory, forceRefresh = true)
+            } else {
+                loadHomeFeeds()
+            }
+        }
 
         // Hero Shuffle Button ("تشغيل عشوائي")
         home.btnHeroShuffle.setOnClickListener {
@@ -630,13 +748,11 @@ class MainActivity : AppCompatActivity() {
             playTrackFromList(shuffled.first(), shuffled, 0)
         }
 
-        // Quick Card 1: Favorites -> Jumps directly to My Library > Favorites
         home.cardHomeFavorites.setOnClickListener {
             binding.bottomNav.selectedItemId = R.id.nav_library
             selectLibrarySubTab(LibrarySubTab.FAVORITES)
         }
 
-        // Quick Card 2: Background Mode -> Quick toggle between PiP and Background Audio!
         home.cardHomeBgMode.setOnClickListener {
             val next = if (app.prefs.backgroundMode == BackgroundMode.PIP) {
                 BackgroundMode.AUDIO
@@ -647,12 +763,45 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "وضع الخلفية: ${next.arabicLabel}", Toast.LENGTH_SHORT).show()
         }
 
-        // "عصرة اليوم" Banner
         home.bannerDailySqueeze.setOnClickListener {
             val featured = dailyFeaturedTrack ?: homeFeedTracks.firstOrNull()
             if (featured != null) {
                 val idx = homeFeedTracks.indexOfFirst { it.videoId == featured.videoId }.coerceAtLeast(0)
                 playTrackFromList(featured, homeFeedTracks.ifEmpty { listOf(featured) }, idx)
+            }
+        }
+    }
+
+    private fun renderYouTubeCategoryChips() {
+        val container = binding.includeTabHome.ytCategoryChipsContainer
+        container.removeAllViews()
+        for (cat in YouTubeCategory.entries) {
+            val chip = createStyledPillChip(cat.arabicLabel, selected = cat == selectedYouTubeCategory) {
+                if (selectedYouTubeCategory != cat) {
+                    selectedYouTubeCategory = cat
+                    renderYouTubeCategoryChips()
+                    loadYouTubeCategory(cat, forceRefresh = false)
+                }
+            }
+            container.addView(chip)
+        }
+    }
+
+    private fun loadYouTubeCategory(category: YouTubeCategory, forceRefresh: Boolean) {
+        val home = binding.includeTabHome
+        home.ytHomeLoadingIndicator.isVisible = true
+        ytCategoryJob?.cancel()
+        ytCategoryJob = lifecycleScope.launch {
+            try {
+                val items = app.youtubeRepository.fetchYouTubeCategoryFeed(category, forceRefresh)
+                youtubeFeedTracks = items
+                youtubeFeedAdapter.submitList(items)
+                home.rvYoutubeFeed.scrollToPosition(0)
+            } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, "تعذر تحميل الفيديوهات — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+            } finally {
+                home.ytHomeLoadingIndicator.isVisible = false
+                home.homeSwipeRefresh.isRefreshing = false
             }
         }
     }
@@ -668,7 +817,11 @@ class MainActivity : AppCompatActivity() {
 
                 latestAdapter.submitList(homeFeedTracks)
 
-                // Populate Recent Carousel from History if available, otherwise Arabic hits
+                if (selectedYouTubeCategory == YouTubeCategory.ALL && youtubeFeedTracks.isEmpty()) {
+                    youtubeFeedTracks = bundle.latestAdditions
+                    youtubeFeedAdapter.submitList(bundle.latestAdditions)
+                }
+
                 if (historyList.isEmpty()) {
                     recentAdapter.submitList(bundle.arabicHits.take(10))
                 }
@@ -681,7 +834,7 @@ class MainActivity : AppCompatActivity() {
                         placeholder(R.drawable.bg_thumb_placeholder)
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 Toast.makeText(this@MainActivity, "تعذر تحديث القائمة — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
             } finally {
                 home.homeLoadingIndicator.isVisible = false
@@ -708,7 +861,6 @@ class MainActivity : AppCompatActivity() {
         search.rvSearchSuggestions.layoutManager = LinearLayoutManager(this)
         search.rvSearchSuggestions.adapter = suggestionAdapter
 
-        // Arabic & Global Genre Chips
         val genres = listOf(
             "أغاني عربية" to "أحدث أغاني عربية 2026",
             "طرب أصيل" to "طرب عربي أصيل أم كلثوم عبدالحليم",
@@ -778,7 +930,6 @@ class MainActivity : AppCompatActivity() {
         search.searchEmptyState.isVisible = false
         search.searchProgressBar.isVisible = true
 
-        // If user pasted a direct YouTube URL into the Search box, play it directly!
         val directId = YouTubeRepository.extractVideoId(query)
         if (directId != null && (query.contains("youtu", ignoreCase = true) || query.length == 11)) {
             search.searchProgressBar.isVisible = false
@@ -920,6 +1071,18 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackgroundSettingsTab() {
         val bg = binding.includeTabBackground
 
+        // UI Mode Selector Cards (Spotify vs YouTube)
+        bg.optionUiSpotify.setOnClickListener {
+            app.prefs.uiMode = UiMode.SPOTIFY
+            Toast.makeText(this, "تم اختيار واجهة سبوتيفاي", Toast.LENGTH_SHORT).show()
+        }
+
+        bg.optionUiYoutube.setOnClickListener {
+            app.prefs.uiMode = UiMode.YOUTUBE
+            Toast.makeText(this, "تم اختيار واجهة يوتيوب", Toast.LENGTH_SHORT).show()
+        }
+
+        // Background Mode Selector Cards (PiP vs Audio)
         bg.optionBgPip.setOnClickListener {
             app.prefs.backgroundMode = BackgroundMode.PIP
             Toast.makeText(this, "تم تفعيل وضع النافذة العائمة (PiP)", Toast.LENGTH_SHORT).show()
@@ -961,7 +1124,8 @@ class MainActivity : AppCompatActivity() {
                             channel = extracted.channel,
                             durationSec = extracted.durationSec,
                             viewsText = FormatUtils.formatViews(extracted.viewCount),
-                            thumbnailUrl = extracted.thumbnailUrl
+                            thumbnailUrl = extracted.thumbnailUrl,
+                            channelAvatarUrl = extracted.channelAvatarUrl
                         )
                         showDownloadSheet(track)
                     }
@@ -1000,23 +1164,34 @@ class MainActivity : AppCompatActivity() {
         playTrackFromList(placeholderTrack, listOf(placeholderTrack), 0, openPlayerScreen = true)
     }
 
-    // ==================== MINI-PLAYER & FULL PLAYER CONTROLS ====================
+    // ==================== MINI-PLAYER, SPOTIFY PLAYER, & YOUTUBE WATCH CONTROLS ====================
 
     private fun setupMiniPlayerAndFullPlayer() {
+        // Ensure consistent 0..1000 max and explicit LTR direction on ALL SeekBars
+        binding.playerSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+        binding.playerSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        binding.ytWatchSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+        binding.ytWatchSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        binding.fsSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+        binding.fsSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        binding.fullscreenControlsBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        binding.ytWatchScrubberBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
+
         // Mini-Player
         binding.miniPlayerContainer.setOnClickListener { expandPlayerOverlay() }
         binding.btnMiniPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnMiniNext.setOnClickListener { mediaController?.seekToNext() }
 
-        // Player Overlay Header & View Toggle
+        // Player Overlay Header & Quick UI Mode Switch
         binding.btnPlayerCollapse.setOnClickListener { collapsePlayerOverlay() }
+        binding.btnPlayerUiModeSwitch.setOnClickListener { toggleUiMode() }
         binding.btnPlayerMore.setOnClickListener {
             PlaybackStateHolder.state.value.currentTrack?.let { showTrackMenuSheet(it) }
         }
         binding.btnViewModeVideo.setOnClickListener { setPlayerViewMode(audioOnly = false) }
         binding.btnViewModeAudio.setOnClickListener { setPlayerViewMode(audioOnly = true) }
 
-        // Video Stage Overlay Buttons
+        // Video Stage Overlay & Fullscreen Buttons
         binding.btnStageFullscreen.setOnClickListener { toggleFullscreen() }
         binding.btnStagePip.setOnClickListener { enterPipNow() }
         binding.btnPlayerFullscreen.setOnClickListener { toggleFullscreen() }
@@ -1027,10 +1202,13 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.setOnClickListener {
             if (isFullscreen) {
                 binding.fullscreenControlsBar.isVisible = !binding.fullscreenControlsBar.isVisible
+                if (binding.fullscreenControlsBar.isVisible) {
+                    updateSeekProgressOnce()
+                }
             }
         }
 
-        // Main Transport Buttons (ALL bound directly to MediaController)
+        // Spotify Main Transport Buttons
         binding.btnPlayerPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnPlayerNext.setOnClickListener { mediaController?.seekToNext() }
         binding.btnPlayerPrev.setOnClickListener { mediaController?.seekToPrevious() }
@@ -1040,20 +1218,13 @@ class MainActivity : AppCompatActivity() {
         binding.btnPlayerRepeat.setOnClickListener {
             sendCustomServiceCommand(SonaFlowPlaybackService.CMD_TOGGLE_REPEAT, Bundle.EMPTY)
         }
-
-        // Quality & Download buttons
         binding.btnPlayerQuality.setOnClickListener { showQualitySheet() }
         binding.btnPlayerDownload.setOnClickListener {
             PlaybackStateHolder.state.value.currentTrack?.let { showDownloadSheet(it) }
         }
-
-        // Favorite toggle inside Player
         binding.btnPlayerFavorite.setOnClickListener {
-            val track = PlaybackStateHolder.state.value.currentTrack ?: return@setOnClickListener
-            toggleFavorite(track)
+            PlaybackStateHolder.state.value.currentTrack?.let { toggleFavorite(it) }
         }
-
-        // Explicit 2-Option Background Mode Switcher inside Player Screen
         binding.btnPlayerModePip.setOnClickListener {
             app.prefs.backgroundMode = BackgroundMode.PIP
             Toast.makeText(this, "عند الخروج: نافذة عائمة (PiP)", Toast.LENGTH_SHORT).show()
@@ -1063,14 +1234,49 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "عند الخروج: صوت فقط في الخلفية", Toast.LENGTH_SHORT).show()
         }
 
-        // SeekBar binding (both Portrait & Fullscreen)
+        // YouTube Watch Screen Transport, Action Pills, & Related Videos Adapter
+        binding.btnYtWatchPlayPause.setOnClickListener { togglePlayPause() }
+        binding.btnYtWatchPrev.setOnClickListener { mediaController?.seekToPrevious() }
+        binding.btnYtWatchNext.setOnClickListener { mediaController?.seekToNext() }
+        binding.btnYtWatchFsInline.setOnClickListener { toggleFullscreen() }
+        binding.btnYtWatchAudioVinylToggle.setOnClickListener {
+            setPlayerViewMode(audioOnly = !isAudioOnlyView)
+        }
+
+        binding.btnYtActionFavorite.setOnClickListener {
+            PlaybackStateHolder.state.value.currentTrack?.let { toggleFavorite(it) }
+        }
+        binding.btnYtActionDownload.setOnClickListener {
+            PlaybackStateHolder.state.value.currentTrack?.let { showDownloadSheet(it) }
+        }
+        binding.btnYtActionQuality.setOnClickListener { showQualitySheet() }
+        binding.btnYtActionPip.setOnClickListener {
+            app.prefs.backgroundMode = BackgroundMode.PIP
+            enterPipNow()
+        }
+        binding.btnYtActionBgAudio.setOnClickListener {
+            app.prefs.backgroundMode = BackgroundMode.AUDIO
+            Toast.makeText(this, "تم تفعيل الصوت في الخلفية عند الخروج", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnYtActionFullscreen.setOnClickListener { toggleFullscreen() }
+
+        ytRelatedAdapter = VerticalTrackAdapter(
+            onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
+            onMoreClick = { track -> showTrackMenuSheet(track) }
+        )
+        binding.rvYtRelatedVideos.layoutManager = LinearLayoutManager(this)
+        binding.rvYtRelatedVideos.adapter = ytRelatedAdapter
+
+        // Unified SeekBar Listener (Portrait Spotify, YouTube Watch, & Landscape Fullscreen)
         val seekListener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                val duration = mediaController?.duration?.takeIf { it > 0L } ?: return
-                val targetMs = (duration * progress) / 1000L
+                if (!fromUser || seekBar == null) return
+                val duration = mediaController?.duration ?: 0L
+                if (!SeekBarMath.isValidDuration(duration)) return
+                val targetMs = SeekBarMath.computeTargetPositionMs(progress, duration, seekBar.max)
                 val formatted = FormatUtils.formatDurationMs(targetMs)
                 binding.tvPlayerCurrentTime.text = formatted
+                binding.tvYtWatchCurrent.text = formatted
                 binding.tvFsCurrent.text = formatted
             }
 
@@ -1079,13 +1285,22 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                val sb = seekBar ?: run {
+                    isSeekingUser = false
+                    return
+                }
+                val duration = mediaController?.duration ?: 0L
+                if (SeekBarMath.isValidDuration(duration)) {
+                    val targetMs = SeekBarMath.computeTargetPositionMs(sb.progress, duration, sb.max)
+                    mediaController?.seekTo(targetMs)
+                    val normalized = SeekBarMath.computeProgress(targetMs, duration, SeekBarMath.SEEK_BAR_MAX)
+                    syncAllSeekBars(normalized, FormatUtils.formatDurationMs(targetMs), FormatUtils.formatDurationMs(duration))
+                }
                 isSeekingUser = false
-                val duration = mediaController?.duration?.takeIf { it > 0L } ?: return
-                val targetMs = (duration * (seekBar?.progress ?: 0)) / 1000L
-                mediaController?.seekTo(targetMs)
             }
         }
         binding.playerSeekBar.setOnSeekBarChangeListener(seekListener)
+        binding.ytWatchSeekBar.setOnSeekBarChangeListener(seekListener)
         binding.fsSeekBar.setOnSeekBarChangeListener(seekListener)
 
         setPlayerViewMode(isAudioOnlyView)
@@ -1099,6 +1314,7 @@ class MainActivity : AppCompatActivity() {
             binding.videoAspectWrapper.isVisible = !audioOnly
             binding.vinylStageContainer.isVisible = audioOnly
         }
+        binding.btnYtWatchAudioVinylToggle.text = if (audioOnly) "عرض الفيديو" else "وضع الصوت"
 
         if (audioOnly) {
             binding.btnViewModeAudio.setBackgroundResource(R.drawable.bg_pill_orange)
@@ -1119,8 +1335,12 @@ class MainActivity : AppCompatActivity() {
     private fun expandPlayerOverlay() {
         isPlayerExpanded = true
         binding.playerOverlayContainer.isVisible = true
+        if (!isInPictureInPictureMode && !isFullscreen) {
+            applyNormalPlayerModeLayout(app.prefs.uiMode)
+        }
         reattachVideoSurfaceIfNeeded()
         syncPlayPauseUi(mediaController?.isPlaying == true)
+        updateSeekProgressOnce()
     }
 
     private fun collapsePlayerOverlay() {
@@ -1138,6 +1358,11 @@ class MainActivity : AppCompatActivity() {
     private fun observeAppState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    app.prefs.uiModeFlow.collectLatest { mode ->
+                        applyUiMode(mode)
+                    }
+                }
                 launch {
                     PlaybackStateHolder.state.collectLatest { state ->
                         renderPlaybackState(state)
@@ -1193,6 +1418,7 @@ class MainActivity : AppCompatActivity() {
         binding.miniPlayerContainer.isVisible = track != null
 
         if (track != null) {
+            // Mini-Player
             binding.tvMiniTitle.text = track.title
             binding.tvMiniSubtitle.text = track.channel
             binding.ivMiniThumb.load(track.thumbnailUrl) {
@@ -1200,6 +1426,7 @@ class MainActivity : AppCompatActivity() {
                 placeholder(R.drawable.bg_thumb_placeholder)
             }
 
+            // Spotify Player
             binding.tvPlayerTitle.text = track.title
             binding.tvPlayerChannel.text = track.channel
             binding.tvPlayerQualityBtn.text = "الجودة: ${state.displayResolution}"
@@ -1209,7 +1436,39 @@ class MainActivity : AppCompatActivity() {
                 "${state.displayResolution} • بث مباشر HD"
             }
 
-            // Load thumbnail into spinning CitrusVinylView center label
+            // YouTube Watch Screen
+            binding.tvYtWatchTitle.text = track.title
+            binding.tvYtWatchChannel.text = track.channel
+            val statsParts = listOf(
+                track.viewsText,
+                if (track.isOffline) "أوفلاين (${state.displayResolution})" else state.displayResolution
+            ).filter { it.isNotBlank() }
+            binding.tvYtWatchStats.text = statsParts.joinToString(" • ")
+            binding.tvYtActionQuality.text = "الجودة: ${state.displayResolution}"
+
+            val chInitial = track.channel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+            binding.tvYtWatchAvatarInitial.text = chInitial
+            if (track.channelAvatarUrl.isNotBlank()) {
+                binding.ivYtWatchAvatar.isVisible = true
+                binding.ivYtWatchAvatar.load(track.channelAvatarUrl) {
+                    crossfade(true)
+                    listener(onError = { _, _ -> binding.ivYtWatchAvatar.isVisible = false })
+                }
+            } else {
+                binding.ivYtWatchAvatar.setImageDrawable(null)
+                binding.ivYtWatchAvatar.isVisible = false
+            }
+
+            // Related Videos ("فيديوهات مقترحة")
+            val related = state.relatedTracks.ifEmpty {
+                (homeFeedTracks + youtubeFeedTracks)
+                    .filter { it.videoId != track.videoId }
+                    .distinctBy { it.videoId }
+                    .take(15)
+            }
+            ytRelatedAdapter.submitList(related)
+
+            // Spinning Vinyl Artwork
             if (track.thumbnailUrl != lastLoadedArtworkUrl) {
                 lastLoadedArtworkUrl = track.thumbnailUrl
                 val loader = ImageLoader(this)
@@ -1230,7 +1489,6 @@ class MainActivity : AppCompatActivity() {
         binding.playerLoadingOverlay.isVisible = state.isLoadingStream
         binding.tvPlayerLoadingText.text = state.loadingMessage ?: getString(R.string.loading_stream)
 
-        // Shuffle & Repeat visual tint
         val activeColor = ContextCompat.getColor(this, R.color.citrus_orange)
         val mutedColor = ContextCompat.getColor(this, R.color.text_muted)
         binding.btnPlayerShuffle.setColorFilter(if (state.shuffleEnabled) activeColor else mutedColor)
@@ -1262,9 +1520,12 @@ class MainActivity : AppCompatActivity() {
         bg.ivCheckPip.isVisible = isPip
         bg.ivCheckAudio.isVisible = !isPip
 
-        // 3. Player Screen 2-Option Switcher
+        // 3. Spotify Player 2-Option Switcher
         val onOrange = ContextCompat.getColor(this, R.color.text_on_orange)
         val secondary = ContextCompat.getColor(this, R.color.text_secondary)
+        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
+        val citrus = ContextCompat.getColor(this, R.color.citrus_orange)
+
         if (isPip) {
             binding.btnPlayerModePip.setBackgroundResource(R.drawable.bg_pill_orange)
             binding.tvPlayerModePip.setTextColor(onOrange)
@@ -1273,6 +1534,15 @@ class MainActivity : AppCompatActivity() {
             binding.btnPlayerModeAudio.background = null
             binding.tvPlayerModeAudio.setTextColor(secondary)
             binding.ivPlayerModeAudio.setColorFilter(secondary)
+
+            // YouTube Watch Pills highlight
+            binding.btnYtActionPip.setBackgroundResource(R.drawable.bg_pill_orange)
+            binding.tvYtActionPip.setTextColor(onOrange)
+            binding.ivYtActionPip.setColorFilter(onOrange)
+
+            binding.btnYtActionBgAudio.setBackgroundResource(R.drawable.bg_pill_dark)
+            binding.tvYtActionBgAudio.setTextColor(primaryText)
+            binding.ivYtActionBgAudio.setColorFilter(citrus)
         } else {
             binding.btnPlayerModeAudio.setBackgroundResource(R.drawable.bg_pill_orange)
             binding.tvPlayerModeAudio.setTextColor(onOrange)
@@ -1281,15 +1551,24 @@ class MainActivity : AppCompatActivity() {
             binding.btnPlayerModePip.background = null
             binding.tvPlayerModePip.setTextColor(secondary)
             binding.ivPlayerModePip.setColorFilter(secondary)
+
+            // YouTube Watch Pills highlight
+            binding.btnYtActionBgAudio.setBackgroundResource(R.drawable.bg_pill_orange)
+            binding.tvYtActionBgAudio.setTextColor(onOrange)
+            binding.ivYtActionBgAudio.setColorFilter(onOrange)
+
+            binding.btnYtActionPip.setBackgroundResource(R.drawable.bg_pill_dark)
+            binding.tvYtActionPip.setTextColor(primaryText)
+            binding.ivYtActionPip.setColorFilter(citrus)
         }
     }
 
     private fun updateCurrentTrackFavoriteIcon() {
         val currentId = PlaybackStateHolder.state.value.currentTrack?.videoId
         val isFav = currentId != null && favoritesList.any { it.videoId == currentId }
-        binding.ivPlayerFavorite.setImageResource(
-            if (isFav) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline
-        )
+        val iconRes = if (isFav) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline
+        binding.ivPlayerFavorite.setImageResource(iconRes)
+        binding.ivYtActionFavorite.setImageResource(iconRes)
     }
 
     private fun toggleFavorite(track: TrackItem) {
@@ -1452,7 +1731,7 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    // ==================== PROGRESS POLLING & HELPERS ====================
+    // ==================== PROGRESS POLLING & SEEKBAR SYNC ====================
 
     private fun startProgressUpdater() {
         progressUpdaterJob?.cancel()
@@ -1466,21 +1745,50 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSeekProgressOnce() {
         val ctrl = mediaController ?: return
-        val duration = ctrl.duration.takeIf { it > 0L } ?: return
-        val position = ctrl.currentPosition.coerceIn(0L, duration)
-        val progress = ((position * 1000L) / duration).toInt().coerceIn(0, 1000)
-
-        binding.miniPlayerProgress.progress = progress
-        if (!isSeekingUser) {
-            binding.playerSeekBar.progress = progress
-            binding.fsSeekBar.progress = progress
-            val curStr = FormatUtils.formatDurationMs(position)
-            val totStr = FormatUtils.formatDurationMs(duration)
-            binding.tvPlayerCurrentTime.text = curStr
-            binding.tvPlayerTotalTime.text = totStr
-            binding.tvFsCurrent.text = curStr
-            binding.tvFsTotal.text = totStr
+        val duration = ctrl.duration
+        if (!SeekBarMath.isValidDuration(duration)) {
+            if (!isSeekingUser) {
+                syncAllSeekBars(0, "0:00", "0:00")
+            }
+            return
         }
+        val position = ctrl.currentPosition.coerceIn(0L, duration)
+        val progress = SeekBarMath.computeProgress(position, duration, SeekBarMath.SEEK_BAR_MAX)
+
+        binding.miniPlayerProgress.max = SeekBarMath.SEEK_BAR_MAX
+        binding.miniPlayerProgress.progress = progress
+
+        if (!isSeekingUser) {
+            syncAllSeekBars(
+                progress = progress,
+                currentText = FormatUtils.formatDurationMs(position),
+                totalText = FormatUtils.formatDurationMs(duration)
+            )
+        }
+    }
+
+    private fun syncAllSeekBars(progress: Int, currentText: String, totalText: String) {
+        // Always ensure max = 1000 BEFORE setting progress to prevent clamping to 100%
+        if (binding.playerSeekBar.max != SeekBarMath.SEEK_BAR_MAX) {
+            binding.playerSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+        }
+        if (binding.ytWatchSeekBar.max != SeekBarMath.SEEK_BAR_MAX) {
+            binding.ytWatchSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+        }
+        if (binding.fsSeekBar.max != SeekBarMath.SEEK_BAR_MAX) {
+            binding.fsSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+        }
+
+        binding.playerSeekBar.progress = progress
+        binding.ytWatchSeekBar.progress = progress
+        binding.fsSeekBar.progress = progress
+
+        binding.tvPlayerCurrentTime.text = currentText
+        binding.tvPlayerTotalTime.text = totalText
+        binding.tvYtWatchCurrent.text = currentText
+        binding.tvYtWatchTotal.text = totalText
+        binding.tvFsCurrent.text = currentText
+        binding.tvFsTotal.text = totalText
     }
 
     private fun createStyledPillChip(

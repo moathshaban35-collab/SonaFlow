@@ -20,7 +20,8 @@ data class ActivePlaybackUiState(
     val errorMessage: String? = null,
     val shuffleEnabled: Boolean = false,
     val repeatOneEnabled: Boolean = false,
-    val extractedMedia: ExtractedMedia? = null
+    val extractedMedia: ExtractedMedia? = null,
+    val relatedTracks: List<TrackItem> = emptyList()
 )
 
 object PlaybackStateHolder {
