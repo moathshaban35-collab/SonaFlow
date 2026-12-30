@@ -1,19 +1,25 @@
 package com.sonaflow.player.ui.adapters
 
 import android.view.LayoutInflater
-import android.view.View
 import android.view.ViewGroup
+import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
+import coil.size.Scale
 import com.sonaflow.player.R
 import com.sonaflow.player.data.db.DownloadEntity
 import com.sonaflow.player.data.db.DownloadStatus
+import com.sonaflow.player.data.db.SubscriptionEntity
+import com.sonaflow.player.data.model.ChannelProfile
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.TrackItem
+import com.sonaflow.player.databinding.ItemChannelHeaderBinding
 import com.sonaflow.player.databinding.ItemDownloadBinding
+import com.sonaflow.player.databinding.ItemLoadingFooterBinding
+import com.sonaflow.player.databinding.ItemSubscribedChannelAvatarBinding
 import com.sonaflow.player.databinding.ItemSuggestionBinding
 import com.sonaflow.player.databinding.ItemTrackCarouselBinding
 import com.sonaflow.player.databinding.ItemTrackVerticalBinding
@@ -29,7 +35,8 @@ private val TRACK_DIFF = object : DiffUtil.ItemCallback<TrackItem>() {
 
 class VerticalTrackAdapter(
     private val onTrackClick: (TrackItem, List<TrackItem>, Int) -> Unit,
-    private val onMoreClick: (TrackItem) -> Unit
+    private val onMoreClick: (TrackItem) -> Unit,
+    private val onChannelClick: ((TrackItem) -> Unit)? = null
 ) : ListAdapter<TrackItem, VerticalTrackAdapter.VH>(TRACK_DIFF) {
 
     inner class VH(val binding: ItemTrackVerticalBinding) : RecyclerView.ViewHolder(binding.root)
@@ -53,7 +60,8 @@ class VerticalTrackAdapter(
             tvDuration.isVisible = item.durationSec > 0L
 
             ivThumb.load(item.thumbnailUrl) {
-                crossfade(true)
+                size(280, 160)
+                scale(Scale.FILL)
                 placeholder(R.drawable.bg_thumb_placeholder)
                 error(R.drawable.bg_thumb_placeholder)
             }
@@ -61,6 +69,14 @@ class VerticalTrackAdapter(
             root.setOnClickListener {
                 val idx = holder.bindingAdapterPosition
                 if (idx != RecyclerView.NO_POSITION) {
+                    onTrackClick(getItem(idx), currentList, idx)
+                }
+            }
+            tvSubtitle.setOnClickListener {
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION && onChannelClick != null) {
+                    onChannelClick.invoke(getItem(idx))
+                } else if (idx != RecyclerView.NO_POSITION) {
                     onTrackClick(getItem(idx), currentList, idx)
                 }
             }
@@ -96,7 +112,8 @@ class CarouselTrackAdapter(
             tvCarouselDuration.isVisible = item.durationSec > 0L
 
             ivCarouselThumb.load(item.thumbnailUrl) {
-                crossfade(true)
+                size(320, 180)
+                scale(Scale.FILL)
                 placeholder(R.drawable.bg_thumb_placeholder)
                 error(R.drawable.bg_thumb_placeholder)
             }
@@ -140,7 +157,8 @@ class DownloadAdapter(
             tvDlBadge.text = item.qualityLabel
 
             ivDlThumb.load(item.thumbnailUrl) {
-                crossfade(true)
+                size(240, 140)
+                scale(Scale.FILL)
                 placeholder(R.drawable.bg_thumb_placeholder)
                 error(R.drawable.bg_thumb_placeholder)
             }
@@ -254,7 +272,8 @@ class SuggestionAdapter(
 
 class YouTubeFeedAdapter(
     private val onTrackClick: (TrackItem, List<TrackItem>, Int) -> Unit,
-    private val onMoreClick: (TrackItem) -> Unit
+    private val onMoreClick: (TrackItem) -> Unit,
+    private val onChannelClick: (TrackItem) -> Unit
 ) : ListAdapter<TrackItem, YouTubeFeedAdapter.VH>(TRACK_DIFF) {
 
     inner class VH(val binding: ItemYoutubeVideoBinding) : RecyclerView.ViewHolder(binding.root)
@@ -278,7 +297,8 @@ class YouTubeFeedAdapter(
             tvYtDuration.isVisible = item.durationSec > 0L
 
             ivYtThumb.load(item.thumbnailUrl) {
-                crossfade(true)
+                size(640, 360)
+                scale(Scale.FILL)
                 placeholder(R.drawable.bg_thumb_placeholder)
                 error(R.drawable.bg_thumb_placeholder)
             }
@@ -288,10 +308,9 @@ class YouTubeFeedAdapter(
             if (item.channelAvatarUrl.isNotBlank()) {
                 ivYtAvatar.isVisible = true
                 ivYtAvatar.load(item.channelAvatarUrl) {
-                    crossfade(true)
-                    listener(
-                        onError = { _, _ -> ivYtAvatar.isVisible = false }
-                    )
+                    size(110, 110)
+                    scale(Scale.FILL)
+                    listener(onError = { _, _ -> ivYtAvatar.isVisible = false })
                 }
             } else {
                 ivYtAvatar.setImageDrawable(null)
@@ -304,6 +323,17 @@ class YouTubeFeedAdapter(
                     onTrackClick(getItem(idx), currentList, idx)
                 }
             }
+
+            val openChannel = {
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION) {
+                    onChannelClick(getItem(idx))
+                }
+            }
+            ivYtAvatar.setOnClickListener { openChannel() }
+            tvYtAvatarInitial.setOnClickListener { openChannel() }
+            tvYtMeta.setOnClickListener { openChannel() }
+
             btnYtMore.setOnClickListener {
                 val idx = holder.bindingAdapterPosition
                 if (idx != RecyclerView.NO_POSITION) {
@@ -314,3 +344,231 @@ class YouTubeFeedAdapter(
     }
 }
 
+data class SubscribedChannelChipItem(
+    val channelUrl: String?, // null represents "الكل" (All subscriptions)
+    val channelName: String,
+    val avatarUrl: String,
+    val isSelected: Boolean
+)
+
+class SubscribedChannelsAdapter(
+    private val onChipClick: (SubscribedChannelChipItem) -> Unit,
+    private val onChipLongClick: (SubscribedChannelChipItem) -> Unit
+) : ListAdapter<SubscribedChannelChipItem, SubscribedChannelsAdapter.VH>(
+    object : DiffUtil.ItemCallback<SubscribedChannelChipItem>() {
+        override fun areItemsTheSame(
+            oldItem: SubscribedChannelChipItem,
+            newItem: SubscribedChannelChipItem
+        ): Boolean = oldItem.channelUrl == newItem.channelUrl
+
+        override fun areContentsTheSame(
+            oldItem: SubscribedChannelChipItem,
+            newItem: SubscribedChannelChipItem
+        ): Boolean = oldItem == newItem
+    }
+) {
+    inner class VH(val binding: ItemSubscribedChannelAvatarBinding) : RecyclerView.ViewHolder(binding.root)
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val binding = ItemSubscribedChannelAvatarBinding.inflate(
+            LayoutInflater.from(parent.context), parent, false
+        )
+        return VH(binding)
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val item = getItem(position)
+        val ctx = holder.itemView.context
+        with(holder.binding) {
+            tvSubChannelName.text = item.channelName
+            tvSubChannelName.setTextColor(
+                ContextCompat.getColor(
+                    ctx,
+                    if (item.isSelected) R.color.citrus_orange else R.color.text_secondary
+                )
+            )
+            subAvatarRing.setBackgroundResource(
+                if (item.isSelected) R.drawable.bg_circle_orange else R.drawable.bg_circle_espresso
+            )
+
+            if (item.channelUrl == null) {
+                ivSubAvatar.isVisible = false
+                tvSubAvatarInitial.text = "الكل"
+                tvSubAvatarInitial.textSize = 13f
+            } else {
+                tvSubAvatarInitial.textSize = 17f
+                tvSubAvatarInitial.text = item.channelName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+                if (item.avatarUrl.isNotBlank()) {
+                    ivSubAvatar.isVisible = true
+                    ivSubAvatar.load(item.avatarUrl) {
+                        size(120, 120)
+                        scale(Scale.FILL)
+                        listener(onError = { _, _ -> ivSubAvatar.isVisible = false })
+                    }
+                } else {
+                    ivSubAvatar.setImageDrawable(null)
+                    ivSubAvatar.isVisible = false
+                }
+            }
+
+            root.setOnClickListener { onChipClick(item) }
+            root.setOnLongClickListener {
+                onChipLongClick(item)
+                true
+            }
+        }
+    }
+}
+
+sealed class ChannelListRow {
+    data class Header(
+        val profile: ChannelProfile,
+        val isSubscribed: Boolean
+    ) : ChannelListRow()
+
+    data class Video(val track: TrackItem) : ChannelListRow()
+    data object LoadingFooter : ChannelListRow()
+}
+
+/**
+ * Multi-view-type 60fps RecyclerView adapter for the Channel Browsing Screen
+ * supporting Channel Header + infinite-scroll video pagination without NestedScrollView overhead.
+ */
+class ChannelVideosAdapter(
+    private val onToggleSubscribe: (ChannelProfile) -> Unit,
+    private val onVideoClick: (TrackItem, List<TrackItem>, Int) -> Unit,
+    private val onMoreClick: (TrackItem) -> Unit
+) : ListAdapter<ChannelListRow, RecyclerView.ViewHolder>(
+    object : DiffUtil.ItemCallback<ChannelListRow>() {
+        override fun areItemsTheSame(oldItem: ChannelListRow, newItem: ChannelListRow): Boolean {
+            return when {
+                oldItem is ChannelListRow.Header && newItem is ChannelListRow.Header ->
+                    oldItem.profile.channelUrl == newItem.profile.channelUrl
+                oldItem is ChannelListRow.Video && newItem is ChannelListRow.Video ->
+                    oldItem.track.videoId == newItem.track.videoId
+                oldItem is ChannelListRow.LoadingFooter && newItem is ChannelListRow.LoadingFooter -> true
+                else -> false
+            }
+        }
+
+        override fun areContentsTheSame(oldItem: ChannelListRow, newItem: ChannelListRow): Boolean =
+            oldItem == newItem
+    }
+) {
+    private inner class HeaderVH(val binding: ItemChannelHeaderBinding) : RecyclerView.ViewHolder(binding.root)
+    private inner class VideoVH(val binding: ItemTrackVerticalBinding) : RecyclerView.ViewHolder(binding.root)
+    private inner class FooterVH(binding: ItemLoadingFooterBinding) : RecyclerView.ViewHolder(binding.root)
+
+    override fun getItemViewType(position: Int): Int = when (getItem(position)) {
+        is ChannelListRow.Header -> VIEW_HEADER
+        is ChannelListRow.Video -> VIEW_VIDEO
+        ChannelListRow.LoadingFooter -> VIEW_FOOTER
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val inflater = LayoutInflater.from(parent.context)
+        return when (viewType) {
+            VIEW_HEADER -> HeaderVH(ItemChannelHeaderBinding.inflate(inflater, parent, false))
+            VIEW_VIDEO -> VideoVH(ItemTrackVerticalBinding.inflate(inflater, parent, false))
+            else -> FooterVH(ItemLoadingFooterBinding.inflate(inflater, parent, false))
+        }
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        when (val row = getItem(position)) {
+            is ChannelListRow.Header -> bindHeader(holder as HeaderVH, row)
+            is ChannelListRow.Video -> bindVideo(holder as VideoVH, row.track)
+            ChannelListRow.LoadingFooter -> Unit
+        }
+    }
+
+    private fun bindHeader(holder: HeaderVH, row: ChannelListRow.Header) {
+        val ctx = holder.itemView.context
+        val p = row.profile
+        with(holder.binding) {
+            tvChannelHeaderName.text = if (p.isVerified) "${p.name} ✓" else p.name
+            val subText = FormatUtils.formatSubscribers(p.subscriberCount)
+            tvChannelHeaderSubs.text = subText.ifBlank { "قناة يوتيوب" }
+
+            if (p.description.isNotBlank()) {
+                tvChannelHeaderDesc.isVisible = true
+                tvChannelHeaderDesc.text = p.description
+            } else {
+                tvChannelHeaderDesc.isVisible = false
+            }
+
+            if (p.bannerUrl.isNotBlank()) {
+                ivChannelBanner.load(p.bannerUrl) {
+                    size(900, 280)
+                    scale(Scale.FILL)
+                }
+            } else {
+                ivChannelBanner.setImageDrawable(null)
+            }
+
+            tvChannelHeaderInitial.text = p.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+            if (p.avatarUrl.isNotBlank()) {
+                ivChannelHeaderAvatar.isVisible = true
+                ivChannelHeaderAvatar.load(p.avatarUrl) {
+                    size(160, 160)
+                    scale(Scale.FILL)
+                    listener(onError = { _, _ -> ivChannelHeaderAvatar.isVisible = false })
+                }
+            } else {
+                ivChannelHeaderAvatar.setImageDrawable(null)
+                ivChannelHeaderAvatar.isVisible = false
+            }
+
+            if (row.isSubscribed) {
+                btnChannelHeaderSubscribe.setBackgroundResource(R.drawable.bg_espresso_card_selected)
+                btnChannelHeaderSubscribe.setTextColor(ContextCompat.getColor(ctx, R.color.citrus_orange))
+                btnChannelHeaderSubscribe.text = ctx.getString(R.string.btn_subscribed)
+            } else {
+                btnChannelHeaderSubscribe.setBackgroundResource(R.drawable.bg_pill_orange)
+                btnChannelHeaderSubscribe.setTextColor(ContextCompat.getColor(ctx, R.color.text_on_orange))
+                btnChannelHeaderSubscribe.text = ctx.getString(R.string.btn_subscribe)
+            }
+
+            btnChannelHeaderSubscribe.setOnClickListener { onToggleSubscribe(p) }
+        }
+    }
+
+    private fun bindVideo(holder: VideoVH, item: TrackItem) {
+        with(holder.binding) {
+            val lp = root.layoutParams as? ViewGroup.MarginLayoutParams
+            if (lp != null) {
+                val hMargin = (12 * root.resources.displayMetrics.density).toInt()
+                lp.marginStart = hMargin
+                lp.marginEnd = hMargin
+                root.layoutParams = lp
+            }
+            tvTitle.text = item.title
+            val metaParts = listOf(item.channel, item.viewsText).filter { it.isNotBlank() }
+            tvSubtitle.text = metaParts.joinToString(" • ")
+
+            val dur = FormatUtils.formatDuration(item.durationSec)
+            tvDuration.text = dur
+            tvDuration.isVisible = item.durationSec > 0L
+
+            ivThumb.load(item.thumbnailUrl) {
+                size(280, 160)
+                scale(Scale.FILL)
+                placeholder(R.drawable.bg_thumb_placeholder)
+                error(R.drawable.bg_thumb_placeholder)
+            }
+
+            root.setOnClickListener {
+                val allVideos = currentList.filterIsInstance<ChannelListRow.Video>().map { it.track }
+                val idx = allVideos.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
+                onVideoClick(item, allVideos, idx)
+            }
+            btnMore.setOnClickListener { onMoreClick(item) }
+        }
+    }
+
+    companion object {
+        private const val VIEW_HEADER = 0
+        private const val VIEW_VIDEO = 1
+        private const val VIEW_FOOTER = 2
+    }
+}

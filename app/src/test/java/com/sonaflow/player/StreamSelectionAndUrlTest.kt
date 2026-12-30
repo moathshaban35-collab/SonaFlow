@@ -1,15 +1,23 @@
 package com.sonaflow.player
 
+import com.sonaflow.player.data.db.FavoriteEntity
+import com.sonaflow.player.data.db.HistoryEntity
+import com.sonaflow.player.data.db.SearchSignalEntity
+import com.sonaflow.player.data.db.SubscriptionEntity
 import com.sonaflow.player.data.model.AudioStreamOption
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.ExtractedMedia
+import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.PlaybackSourceMode
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.SeekBarMath
 import com.sonaflow.player.data.model.SeekStepOption
+import com.sonaflow.player.data.model.TrackItem
 import com.sonaflow.player.data.model.UiMode
 import com.sonaflow.player.data.model.VideoStreamOption
+import com.sonaflow.player.data.model.YouTubeCategory
 import com.sonaflow.player.extractor.YouTubeRepository
+import com.sonaflow.player.recommendation.RecommendationScorer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,16 +100,11 @@ class StreamSelectionAndUrlTest {
 
     @Test
     fun seekBarMath_computesAccurateRatioAndGuardsUnsetDuration() {
-        // Exact scenario from user screenshot: 0:36 (36s) out of 5:09 (309s) -> ~11.6% (116 / 1000)
         val progress = SeekBarMath.computeProgress(36_000L, 309_000L, SeekBarMath.SEEK_BAR_MAX)
         assertEquals(116, progress)
-
-        // Guards C.TIME_UNSET (Long.MIN_VALUE + 1) and zero/negative duration
         assertEquals(0, SeekBarMath.computeProgress(36_000L, Long.MIN_VALUE + 1))
         assertEquals(0, SeekBarMath.computeProgress(36_000L, 0L))
         assertEquals(0, SeekBarMath.computeProgress(36_000L, -500L))
-
-        // Target position when user scrubs to midpoint (500 / 1000)
         assertEquals(150_000L, SeekBarMath.computeTargetPositionMs(500, 300_000L, 1000))
         assertEquals(0L, SeekBarMath.computeTargetPositionMs(500, Long.MIN_VALUE + 1, 1000))
     }
@@ -119,17 +122,94 @@ class StreamSelectionAndUrlTest {
         assertEquals(SeekStepOption.SEC_10, SeekStepOption.fromSeconds(10))
         assertEquals(SeekStepOption.SEC_15, SeekStepOption.fromSeconds(15))
         assertEquals(SeekStepOption.SEC_10, SeekStepOption.fromSeconds(99))
-
-        // Forward +10s normal and clamped to duration (309s)
         assertEquals(46_000L, SeekBarMath.computeSeekDeltaTarget(36_000L, 309_000L, 10_000L))
         assertEquals(309_000L, SeekBarMath.computeSeekDeltaTarget(305_000L, 309_000L, 10_000L))
-
-        // Backward -10s normal and clamped to 0
         assertEquals(26_000L, SeekBarMath.computeSeekDeltaTarget(36_000L, 309_000L, -10_000L))
         assertEquals(0L, SeekBarMath.computeSeekDeltaTarget(4_000L, 309_000L, -15_000L))
-
-        // Unset duration still clamps backward at 0 and moves forward safely
         assertEquals(0L, SeekBarMath.computeSeekDeltaTarget(3_000L, Long.MIN_VALUE + 1, -10_000L))
         assertEquals(25_000L, SeekBarMath.computeSeekDeltaTarget(10_000L, Long.MIN_VALUE + 1, 15_000L))
+    }
+
+    @Test
+    fun recommendationScorer_buildsProfileRanksAndDiversifies() {
+        val now = 1_767_000_000_000L
+        val history = listOf(
+            HistoryEntity(
+                videoId = "watched_001",
+                title = "شرح برمجة كوتلن اندرويد متقدم",
+                channel = "TechArabic",
+                durationSec = 600,
+                viewsText = "50K",
+                thumbnailUrl = "",
+                lastPlayedAt = now - 10_000L,
+                channelUrl = "https://www.youtube.com/channel/UCtech",
+                watchedSeconds = 540,
+                completionRatio = 0.9f,
+                watchCount = 2
+            )
+        )
+        val favorites = listOf(
+            FavoriteEntity(
+                videoId = "fav_0000001",
+                title = "مراجعة انمي هجوم العمالقة النهاية",
+                channel = "AnimeZone",
+                durationSec = 420,
+                viewsText = "120K",
+                thumbnailUrl = "",
+                addedAt = now - 20_000L,
+                channelUrl = "https://www.youtube.com/channel/UCanime"
+            )
+        )
+        val subs = listOf(
+            SubscriptionEntity(
+                channelUrl = "https://www.youtube.com/channel/UCtech",
+                channelName = "TechArabic",
+                subscribedAt = now - 50_000L
+            )
+        )
+        val searches = listOf(
+            SearchSignalEntity(
+                queryNormalized = "كوتلن اندرويد",
+                displayQuery = "كوتلن اندرويد",
+                searchCount = 3,
+                lastSearchedAt = now - 5_000L
+            )
+        )
+
+        val profile = RecommendationScorer.buildInterestProfile(history, favorites, subs, searches, now)
+        assertTrue(profile.hasSignals)
+        assertTrue(profile.topKeywords.contains("كوتلن"))
+        assertTrue(profile.subscribedChannelUrls.contains("https://www.youtube.com/channel/UCtech"))
+
+        val candidates = listOf(
+            TrackItem("watched_001", "شرح برمجة كوتلن اندرويد متقدم", "TechArabic", 600, "", "", channelUrl = "https://www.youtube.com/channel/UCtech"),
+            TrackItem("cand_tech_1", "دورة كوتلن اندرويد للمحترفين", "TechArabic", 500, "", "", channelUrl = "https://www.youtube.com/channel/UCtech"),
+            TrackItem("cand_tech_2", "تطوير تطبيقات اندرويد كوتلن", "TechArabic", 510, "", "", channelUrl = "https://www.youtube.com/channel/UCtech"),
+            TrackItem("cand_tech_3", "أفضل أدوات كوتلن الجديدة", "TechArabic", 520, "", "", channelUrl = "https://www.youtube.com/channel/UCtech"),
+            TrackItem("cand_anime1", "ملخص انمي هجوم العمالقة", "AnimeZone", 400, "", "", channelUrl = "https://www.youtube.com/channel/UCanime"),
+            TrackItem("cand_other1", "وصفة طبخ سريعة", "CookShow", 300, "", "")
+        )
+
+        val ranked = RecommendationScorer.rankAndDiversify(candidates, profile)
+        // Already watched video excluded
+        assertFalse(ranked.any { it.videoId == "watched_001" })
+        // Subscribed + keyword-matched tech video ranks first
+        assertEquals("TechArabic", ranked.first().channel)
+        // Diversity check: no 3 consecutive videos from TechArabic
+        val firstThreeChannels = ranked.take(3).map { it.channel }
+        assertFalse(firstThreeChannels.all { it == "TechArabic" })
+    }
+
+    @Test
+    fun topicsAndSubscriberFormatting_coverAll12DiverseCategories() {
+        val labels = YouTubeCategory.entries.map { it.arabicLabel }
+        assertEquals(12, labels.size)
+        assertTrue(labels.containsAll(listOf(
+            "الكل", "جيمنج وألعاب", "أنمي وأنيميشن", "تقنية وبرمجة",
+            "أفلام ومسلسلات", "موسيقى", "بودكاست", "رياضة",
+            "كوميديا", "علوم ووثائقيات", "ترند", "مباشر"
+        )))
+        assertEquals("2.50 مليون مشترك", FormatUtils.formatSubscribers(2_500_000L))
+        assertEquals("45.0 ألف مشترك", FormatUtils.formatSubscribers(45_000L))
     }
 }

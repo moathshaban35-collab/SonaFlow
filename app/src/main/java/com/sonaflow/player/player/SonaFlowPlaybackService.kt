@@ -46,6 +46,7 @@ class SonaFlowPlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loadJob: Job? = null
+    private var watchProgressJob: Job? = null
 
     private val app: SonaFlowApp get() = application as SonaFlowApp
 
@@ -67,8 +68,18 @@ class SonaFlowPlaybackService : MediaSessionService() {
             .build()
 
         exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    startWatchSignalTracker()
+                } else {
+                    flushWatchProgressSignal()
+                    watchProgressJob?.cancel()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
+                    flushWatchProgressSignal(completed = true)
                     handleTrackEnded()
                 }
             }
@@ -132,6 +143,7 @@ class SonaFlowPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        watchProgressJob?.cancel()
         loadJob?.cancel()
         serviceScope.cancel()
         mediaSession?.run {
@@ -396,7 +408,8 @@ class SonaFlowPlaybackService : MediaSessionService() {
                     durationSec = if (track.durationSec <= 0L) extracted.durationSec else track.durationSec,
                     viewsText = track.viewsText.ifBlank { com.sonaflow.player.data.model.FormatUtils.formatViews(extracted.viewCount) },
                     thumbnailUrl = track.thumbnailUrl.ifBlank { extracted.thumbnailUrl },
-                    channelAvatarUrl = track.channelAvatarUrl.ifBlank { extracted.channelAvatarUrl }
+                    channelAvatarUrl = track.channelAvatarUrl.ifBlank { extracted.channelAvatarUrl },
+                    channelUrl = track.channelUrl.ifBlank { extracted.channelUrl }
                 )
 
                 val resolved = extracted.selectStreamsForPlayback(quality)
@@ -421,21 +434,21 @@ class SonaFlowPlaybackService : MediaSessionService() {
                 applyResolvedStream(updatedTrack, resolved, startPositionMs, autoPlay)
                 recordHistory(updatedTrack)
 
-                // If primary stream extraction returned no related items (e.g. InnerTube fallback), fetch asynchronously
-                if (extracted.relatedTracks.isEmpty()) {
-                    serviceScope.launch(Dispatchers.IO) {
-                        val fallbackRelated = app.youtubeRepository.fetchRelatedFallback(updatedTrack)
-                        if (fallbackRelated.isNotEmpty() &&
-                            PlaybackStateHolder.state.value.currentTrack?.videoId == updatedTrack.videoId
-                        ) {
-                            PlaybackStateHolder.updateState {
-                                it.copy(relatedTracks = fallbackRelated)
-                            }
+                // Personalize Watch-screen "فيديوهات مقترحة" asynchronously off main thread
+                serviceScope.launch(Dispatchers.IO) {
+                    val rawRelated = extracted.relatedTracks.ifEmpty {
+                        app.youtubeRepository.fetchRelatedFallback(updatedTrack)
+                    }
+                    val personalized = app.recommendationEngine.personalizeWatchRelated(updatedTrack, rawRelated)
+                    if (personalized.isNotEmpty() &&
+                        PlaybackStateHolder.state.value.currentTrack?.videoId == updatedTrack.videoId
+                    ) {
+                        PlaybackStateHolder.updateState {
+                            it.copy(relatedTracks = personalized)
                         }
                     }
                 }
             } catch (e: Exception) {
-                // If network fails, check if the user already has a local offline download for this video!
                 val offlineEntity = runCatching {
                     app.database.downloadDao().getCompletedForVideo(track.videoId)
                 }.getOrNull()
@@ -520,10 +533,42 @@ class SonaFlowPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun startWatchSignalTracker() {
+        watchProgressJob?.cancel()
+        watchProgressJob = serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(10_000L)
+                flushWatchProgressSignal()
+            }
+        }
+    }
+
+    private fun flushWatchProgressSignal(completed: Boolean = false) {
+        val track = PlaybackStateHolder.state.value.currentTrack ?: return
+        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val durMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: (track.durationSec * 1000L).takeIf { it > 0L }
+            ?: return
+        val watchedSec = (posMs / 1000L).coerceAtLeast(0L)
+        val ratio = if (completed) 1.0f else (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.database.historyDao().updateWatchProgress(
+                    videoId = track.videoId,
+                    positionMs = posMs,
+                    watchedSeconds = watchedSec,
+                    completionRatio = ratio
+                )
+            }
+        }
+    }
+
     private fun recordHistory(track: TrackItem) {
         serviceScope.launch(Dispatchers.IO) {
             runCatching {
-                app.database.historyDao().upsert(
+                val dao = app.database.historyDao()
+                val existing = dao.getById(track.videoId)
+                dao.upsert(
                     HistoryEntity(
                         videoId = track.videoId,
                         title = track.title,
@@ -531,7 +576,13 @@ class SonaFlowPlaybackService : MediaSessionService() {
                         durationSec = track.durationSec,
                         viewsText = track.viewsText,
                         thumbnailUrl = track.thumbnailUrl,
-                        lastPlayedAt = System.currentTimeMillis()
+                        lastPlayedAt = System.currentTimeMillis(),
+                        lastPositionMs = existing?.lastPositionMs ?: 0L,
+                        channelUrl = track.channelUrl.ifBlank { existing?.channelUrl.orEmpty() },
+                        channelAvatarUrl = track.channelAvatarUrl.ifBlank { existing?.channelAvatarUrl.orEmpty() },
+                        watchedSeconds = existing?.watchedSeconds ?: 0L,
+                        completionRatio = existing?.completionRatio ?: 0f,
+                        watchCount = (existing?.watchCount ?: 0) + 1
                     )
                 )
             }

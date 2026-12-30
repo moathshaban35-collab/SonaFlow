@@ -358,31 +358,45 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Horizontal Category Filter Chips: الكل، موسيقى، ترند، بودكاست، أغاني عربية، مباشر -->
-            <HorizontalScrollView
+            <!-- Solid Opaque Topic Chips Header (prevents feed text bleed/clipping underneath) -->
+            <LinearLayout
+                android:id="@+id/ytChipsHeaderContainer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:clipToPadding="false"
-                android:paddingHorizontal="12dp"
-                android:paddingTop="4dp"
-                android:paddingBottom="10dp"
-                android:scrollbars="none">
+                android:background="@color/bg_espresso_top"
+                android:elevation="4dp"
+                android:orientation="vertical">
 
-                <LinearLayout
-                    android:id="@+id/ytCategoryChipsContainer"
-                    android:layout_width="wrap_content"
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
+                    android:clipToPadding="false"
+                    android:paddingHorizontal="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="10dp"
+                    android:scrollbars="none">
 
-            <ProgressBar
-                android:id="@+id/ytHomeLoadingIndicator"
-                style="?android:attr/progressBarStyleHorizontal"
-                android:layout_width="match_parent"
-                android:layout_height="3dp"
-                android:indeterminate="true"
-                android:indeterminateTint="@color/citrus_orange"
-                android:visibility="gone" />
+                    <LinearLayout
+                        android:id="@+id/ytCategoryChipsContainer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <ProgressBar
+                    android:id="@+id/ytHomeLoadingIndicator"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="3dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="@color/citrus_orange"
+                    android:visibility="gone" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:background="@color/surface_stroke_subtle" />
+            </LinearLayout>
 
             <!-- Full-Width Edge-to-Edge 16:9 Video Cards Feed -->
             <androidx.recyclerview.widget.RecyclerView
@@ -390,7 +404,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
+                android:clipChildren="true"
                 android:clipToPadding="false"
+                android:paddingTop="8dp"
                 android:paddingBottom="120dp" />
         </LinearLayout>
 

@@ -1,6 +1,8 @@
 package com.sonaflow.player.extractor
 
+import com.sonaflow.player.data.db.SubscriptionEntity
 import com.sonaflow.player.data.model.AudioStreamOption
+import com.sonaflow.player.data.model.ChannelProfile
 import com.sonaflow.player.data.model.ExtractedMedia
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.TrackItem
@@ -8,15 +10,25 @@ import com.sonaflow.player.data.model.VideoStreamOption
 import com.sonaflow.player.data.model.YouTubeCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.feed.FeedInfo
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
@@ -27,6 +39,15 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+
+data class ChannelSession(
+    val profile: ChannelProfile,
+    val videos: List<TrackItem>,
+    val videosTab: ListLinkHandler?,
+    val nextPage: Page?
+) {
+    val hasMore: Boolean get() = videosTab != null && Page.isValid(nextPage)
+}
 
 class YouTubeRepository {
 
@@ -39,8 +60,15 @@ class YouTubeRepository {
         val cachedAtMs: Long
     )
 
+    private data class ChannelCacheEntry(
+        val session: ChannelSession,
+        val cachedAtMs: Long
+    )
+
     private val streamCache = ConcurrentHashMap<String, CacheEntry>()
-    private val categoryFeedCache = ConcurrentHashMap<YouTubeCategory, List<TrackItem>>()
+    private val channelCache = ConcurrentHashMap<String, ChannelCacheEntry>()
+    private val categoryFeedCache = ConcurrentHashMap<YouTubeCategory, Pair<List<TrackItem>, Long>>()
+    private val networkSemaphore = Semaphore(4)
 
     @Volatile
     private var initialized = false
@@ -88,13 +116,6 @@ class YouTubeRepository {
             val combined = (arabicTracks.take(12) + globalTracks.take(12))
                 .distinctBy { it.videoId }
 
-            if (combined.isNotEmpty()) {
-                categoryFeedCache[YouTubeCategory.ALL] = combined
-            }
-            if (arabicTracks.isNotEmpty()) {
-                categoryFeedCache[YouTubeCategory.ARABIC_SONGS] = arabicTracks
-            }
-
             HomeFeedBundle(
                 featuredDaily = arabicTracks.firstOrNull() ?: globalTracks.firstOrNull(),
                 arabicHits = arabicTracks,
@@ -109,8 +130,13 @@ class YouTubeRepository {
         forceRefresh: Boolean = false
     ): List<TrackItem> = withContext(Dispatchers.IO) {
         ensureInitialized()
+        val now = System.currentTimeMillis()
         if (!forceRefresh) {
-            categoryFeedCache[category]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+            categoryFeedCache[category]?.let { (items, ts) ->
+                if (items.isNotEmpty() && (now - ts) < FEED_CACHE_TTL_MS) {
+                    return@withContext items
+                }
+            }
         }
 
         val items = when (category) {
@@ -129,27 +155,224 @@ class YouTubeRepository {
         }.distinctBy { it.videoId }
 
         if (items.isNotEmpty()) {
-            categoryFeedCache[category] = items
+            categoryFeedCache[category] = items to now
         }
         items
+    }
+
+    suspend fun fetchRelatedForVideoId(videoId: String): List<TrackItem> = withContext(Dispatchers.IO) {
+        getCachedMedia(videoId)?.relatedTracks?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        runCatching {
+            extractStreams(videoId, forceRefresh = false).relatedTracks
+        }.getOrDefault(emptyList())
     }
 
     suspend fun fetchRelatedFallback(track: TrackItem): List<TrackItem> = withContext(Dispatchers.IO) {
         val query = listOf(track.channel, track.title.take(36))
             .filter { it.isNotBlank() && it != "YouTube" }
             .joinToString(" ")
-            .ifBlank { "أحدث أغاني عربية 2026" }
+            .ifBlank { "أحدث فيديوهات عربية 2026" }
         runCatching {
             search(query).filter { it.videoId != track.videoId }.take(15)
         }.getOrDefault(emptyList())
     }
+
+    // ==================== CHANNEL BROWSING & INFINITE PAGINATION ====================
+
+    suspend fun resolveChannelUrl(channelUrl: String?, channelName: String?): String? =
+        withContext(Dispatchers.IO) {
+            if (!channelUrl.isNullOrBlank() && channelUrl.startsWith("http")) {
+                return@withContext channelUrl
+            }
+            val name = channelName?.trim().orEmpty()
+            if (name.isBlank() || name.equals("YouTube", ignoreCase = true)) return@withContext null
+            ensureInitialized()
+            runCatching {
+                val qh = ServiceList.YouTube.searchQHFactory.fromQuery(name, listOf("channels"), "")
+                val info = SearchInfo.getInfo(ServiceList.YouTube, qh)
+                info.relatedItems
+                    .filterIsInstance<ChannelInfoItem>()
+                    .firstOrNull { !it.url.isNullOrBlank() }
+                    ?.url
+            }.getOrNull()
+        }
+
+    suspend fun loadChannel(
+        channelUrl: String?,
+        fallbackChannelName: String = "",
+        forceRefresh: Boolean = false
+    ): ChannelSession = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val resolvedUrl = resolveChannelUrl(channelUrl, fallbackChannelName)
+            ?: throw IllegalArgumentException("تعذر تحديد رابط القناة")
+
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            channelCache[resolvedUrl]?.let { entry ->
+                if ((now - entry.cachedAtMs) < FEED_CACHE_TTL_MS) {
+                    return@withContext entry.session
+                }
+            }
+        }
+
+        val info = ChannelInfo.getInfo(ServiceList.YouTube, resolvedUrl)
+        val avatarUrl = pickBestImage(info.avatars)
+        val bannerUrl = pickBestImage(info.banners)
+        val canonicalUrl = info.url.orEmpty().ifBlank { resolvedUrl }
+        val profile = ChannelProfile(
+            channelUrl = canonicalUrl,
+            name = info.name.orEmpty().ifBlank { fallbackChannelName.ifBlank { "قناة يوتيوب" } },
+            avatarUrl = avatarUrl,
+            bannerUrl = bannerUrl,
+            subscriberCount = info.subscriberCount,
+            description = info.description.orEmpty().trim(),
+            isVerified = info.isVerified
+        )
+
+        val tabs = info.tabs.orEmpty()
+        val videosTab = tabs.firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
+            ?: tabs.firstOrNull()
+
+        var videos: List<TrackItem> = emptyList()
+        var nextPage: Page? = null
+
+        if (videosTab != null) {
+            runCatching {
+                val tabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, videosTab)
+                videos = tabInfo.relatedItems.orEmpty()
+                    .filterIsInstance<StreamInfoItem>()
+                    .mapNotNull { item ->
+                        item.toTrackItem(
+                            fallbackChannelName = profile.name,
+                            fallbackChannelUrl = profile.channelUrl,
+                            fallbackAvatarUrl = profile.avatarUrl
+                        )
+                    }
+                    .distinctBy { it.videoId }
+                nextPage = tabInfo.nextPage
+            }
+        }
+
+        // Graceful fallback to lightweight FeedInfo if videos tab was empty
+        if (videos.isEmpty()) {
+            videos = fetchChannelRecentUploads(profile.channelUrl, profile.name, profile.avatarUrl)
+        }
+
+        val session = ChannelSession(
+            profile = profile,
+            videos = videos,
+            videosTab = videosTab,
+            nextPage = nextPage
+        )
+        channelCache[canonicalUrl] = ChannelCacheEntry(session, now)
+        channelCache[resolvedUrl] = ChannelCacheEntry(session, now)
+        session
+    }
+
+    suspend fun loadNextChannelPage(session: ChannelSession): ChannelSession = withContext(Dispatchers.IO) {
+        val tab = session.videosTab ?: return@withContext session
+        val page = session.nextPage ?: return@withContext session
+        if (!Page.isValid(page)) return@withContext session
+        ensureInitialized()
+
+        val more = ChannelTabInfo.getMoreItems(ServiceList.YouTube, tab, page)
+        val newItems = more.items.orEmpty()
+            .filterIsInstance<StreamInfoItem>()
+            .mapNotNull { item ->
+                item.toTrackItem(
+                    fallbackChannelName = session.profile.name,
+                    fallbackChannelUrl = session.profile.channelUrl,
+                    fallbackAvatarUrl = session.profile.avatarUrl
+                )
+            }
+
+        val combined = (session.videos + newItems).distinctBy { it.videoId }
+        val updated = session.copy(
+            videos = combined,
+            nextPage = if (more.hasNextPage()) more.nextPage else null
+        )
+        channelCache[session.profile.channelUrl] = ChannelCacheEntry(updated, System.currentTimeMillis())
+        updated
+    }
+
+    // ==================== SUBSCRIPTIONS UNIFIED FEED ====================
+
+    suspend fun fetchChannelRecentUploads(
+        channelUrl: String,
+        channelName: String,
+        avatarUrl: String,
+        limit: Int = 10
+    ): List<TrackItem> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        networkSemaphore.withPermit {
+            // Fast path: YouTube lightweight Atom/RSS feed via FeedInfo (~100ms)
+            val rssItems = runCatching {
+                val feedInfo = FeedInfo.getInfo(ServiceList.YouTube, channelUrl)
+                feedInfo.relatedItems.orEmpty()
+                    .mapNotNull { item ->
+                        item.toTrackItem(
+                            fallbackChannelName = channelName,
+                            fallbackChannelUrl = channelUrl,
+                            fallbackAvatarUrl = avatarUrl
+                        )
+                    }
+                    .take(limit)
+            }.getOrDefault(emptyList())
+
+            if (rssItems.isNotEmpty()) return@withPermit rssItems
+
+            // Fallback: ChannelInfo -> Videos tab (for @handles or custom URLs)
+            runCatching {
+                val info = ChannelInfo.getInfo(ServiceList.YouTube, channelUrl)
+                val tab = info.tabs.orEmpty().firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
+                    ?: info.tabs.orEmpty().firstOrNull()
+                    ?: return@runCatching emptyList()
+                val tabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, tab)
+                tabInfo.relatedItems.orEmpty()
+                    .filterIsInstance<StreamInfoItem>()
+                    .mapNotNull { item ->
+                        item.toTrackItem(
+                            fallbackChannelName = info.name.orEmpty().ifBlank { channelName },
+                            fallbackChannelUrl = info.url.orEmpty().ifBlank { channelUrl },
+                            fallbackAvatarUrl = pickBestImage(info.avatars).ifBlank { avatarUrl }
+                        )
+                    }
+                    .take(limit)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun fetchSubscriptionsFeed(
+        subscriptions: List<SubscriptionEntity>,
+        maxChannels: Int = 15,
+        perChannelLimit: Int = 8
+    ): List<TrackItem> = withContext(Dispatchers.IO) {
+        if (subscriptions.isEmpty()) return@withContext emptyList()
+        ensureInitialized()
+        coroutineScope {
+            subscriptions.take(maxChannels).map { sub ->
+                async {
+                    fetchChannelRecentUploads(
+                        channelUrl = sub.channelUrl,
+                        channelName = sub.channelName,
+                        avatarUrl = sub.avatarUrl,
+                        limit = perChannelLimit
+                    )
+                }
+            }.awaitAll()
+                .flatten()
+                .distinctBy { it.videoId }
+                .sortedByDescending { it.uploadDateMs }
+        }
+    }
+
+    // ==================== SEARCH, SUGGESTIONS & STREAM EXTRACTION ====================
 
     suspend fun search(query: String): List<TrackItem> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext emptyList()
         ensureInitialized()
 
-        // Primary: NewPipeExtractor Search
         val newPipeResults = runCatching {
             val queryHandler = ServiceList.YouTube.searchQHFactory.fromQuery(
                 trimmed,
@@ -166,7 +389,6 @@ class YouTubeRepository {
             return@withContext newPipeResults.distinctBy { it.videoId }
         }
 
-        // Fallback: Direct InnerTube search
         runCatching { innerTubeFallback.search(trimmed) }.getOrDefault(emptyList())
     }
 
@@ -181,7 +403,6 @@ class YouTubeRepository {
 
         if (npSuggestions.isNotEmpty()) return@withContext npSuggestions.take(7)
 
-        // Lightweight YouTube Suggest JSON fallback
         runCatching {
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
             val req = Request.Builder()
@@ -216,7 +437,6 @@ class YouTubeRepository {
                 }
             }
 
-            // Primary Engine: NewPipeExtractor
             var primaryError: Throwable? = null
             try {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
@@ -234,7 +454,6 @@ class YouTubeRepository {
                 primaryError = e
             }
 
-            // Fallback Engine: InnerTube ANDROID_VR -> IOS -> TV
             val fallbackResult = try {
                 innerTubeFallback.extractStream(videoId)
             } catch (e: Throwable) {
@@ -277,11 +496,8 @@ class YouTubeRepository {
             .map { it.toAudioOption() }
 
         val thumb = pickBestThumbnail(info.thumbnails, videoId)
-        val avatar = info.uploaderAvatars.orEmpty()
-            .filter { it.url.isNotBlank() }
-            .maxByOrNull { it.width.coerceAtLeast(it.height) }
-            ?.url
-            .orEmpty()
+        val avatar = pickBestImage(info.uploaderAvatars)
+        val uploaderUrl = info.uploaderUrl.orEmpty()
         val related = info.relatedItems.orEmpty()
             .filterIsInstance<StreamInfoItem>()
             .mapNotNull { it.toTrackItem() }
@@ -302,7 +518,8 @@ class YouTubeRepository {
             hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() },
             sourceEngine = "NewPipeExtractor",
             relatedTracks = related,
-            channelAvatarUrl = avatar
+            channelAvatarUrl = avatar,
+            channelUrl = uploaderUrl
         )
     }
 
@@ -340,30 +557,41 @@ class YouTubeRepository {
         )
     }
 
-    private fun StreamInfoItem.toTrackItem(): TrackItem? {
+    private fun StreamInfoItem.toTrackItem(
+        fallbackChannelName: String = "",
+        fallbackChannelUrl: String = "",
+        fallbackAvatarUrl: String = ""
+    ): TrackItem? {
         val id = extractVideoId(url) ?: return null
-        val avatar = uploaderAvatars.orEmpty()
+        val avatar = pickBestImage(uploaderAvatars).ifBlank { fallbackAvatarUrl }
+        val uploadEpoch = runCatching {
+            uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() ?: 0L
+        }.getOrDefault(0L)
+
+        return TrackItem(
+            videoId = id,
+            title = name.orEmpty().ifBlank { return null },
+            channel = uploaderName.orEmpty().ifBlank { fallbackChannelName.ifBlank { "YouTube" } },
+            durationSec = duration.coerceAtLeast(0L),
+            viewsText = FormatUtils.formatViews(viewCount),
+            thumbnailUrl = pickBestThumbnail(thumbnails, id),
+            channelAvatarUrl = avatar,
+            channelUrl = uploaderUrl.orEmpty().ifBlank { fallbackChannelUrl },
+            uploadDateMs = uploadEpoch
+        )
+    }
+
+    private fun pickBestImage(images: List<Image>?): String {
+        return images.orEmpty()
             .filter { it.url.isNotBlank() }
             .maxByOrNull { it.width.coerceAtLeast(it.height) }
             ?.url
             .orEmpty()
-        return TrackItem(
-            videoId = id,
-            title = name.orEmpty().ifBlank { return null },
-            channel = uploaderName.orEmpty().ifBlank { "YouTube" },
-            durationSec = duration.coerceAtLeast(0L),
-            viewsText = FormatUtils.formatViews(viewCount),
-            thumbnailUrl = pickBestThumbnail(thumbnails, id),
-            channelAvatarUrl = avatar
-        )
     }
 
     private fun pickBestThumbnail(images: List<Image>?, videoId: String): String {
-        val best = images.orEmpty()
-            .filter { it.url.isNotBlank() }
-            .maxByOrNull { it.width.coerceAtLeast(it.height) }
-            ?.url
-        return best ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        val best = pickBestImage(images)
+        return best.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
     }
 
     private fun parseHeightFromResolution(res: String?): Int {
@@ -373,6 +601,7 @@ class YouTubeRepository {
 
     companion object {
         private const val STREAM_CACHE_TTL_MS = 15 * 60 * 1000L
+        private const val FEED_CACHE_TTL_MS = 20 * 60 * 1000L
 
         private val YT_ID_PATTERNS = listOf(
             Regex("""(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/|youtube\.com/live/|music\.youtube\.com/watch\?(?:.*&)?v=)([A-Za-z0-9_-]{11})"""),

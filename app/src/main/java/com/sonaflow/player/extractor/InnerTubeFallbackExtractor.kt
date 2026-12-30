@@ -133,6 +133,8 @@ class InnerTubeFallbackExtractor(
 
             val title = videoDetails.optString("title").ifBlank { "فيديو يوتيوب" }
             val channel = videoDetails.optString("author").ifBlank { "YouTube" }
+            val channelId = videoDetails.optString("channelId")
+            val channelUrl = if (channelId.isNotBlank()) "https://www.youtube.com/channel/$channelId" else ""
             val durationSec = videoDetails.optString("lengthSeconds").toLongOrNull() ?: 0L
             val viewCount = videoDetails.optString("viewCount").toLongOrNull() ?: 0L
             val thumbUrl = extractBestThumbnail(videoDetails.optJSONObject("thumbnail"), videoId)
@@ -156,7 +158,8 @@ class InnerTubeFallbackExtractor(
                 videoOnlyStreams = videoOnly,
                 audioStreams = audioOnly,
                 hlsUrl = hlsUrl,
-                sourceEngine = "InnerTube-${profile.name}"
+                sourceEngine = "InnerTube-${profile.name}",
+                channelUrl = channelUrl
             )
         }
     }

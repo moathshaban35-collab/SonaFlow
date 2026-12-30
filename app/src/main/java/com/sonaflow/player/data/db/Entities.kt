@@ -13,7 +13,9 @@ data class FavoriteEntity(
     val durationSec: Long,
     val viewsText: String,
     val thumbnailUrl: String,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val channelUrl: String = "",
+    val channelAvatarUrl: String = ""
 ) {
     fun toTrackItem(): TrackItem = TrackItem(
         videoId = videoId,
@@ -21,7 +23,9 @@ data class FavoriteEntity(
         channel = channel,
         durationSec = durationSec,
         viewsText = viewsText,
-        thumbnailUrl = thumbnailUrl
+        thumbnailUrl = thumbnailUrl,
+        channelAvatarUrl = channelAvatarUrl,
+        channelUrl = channelUrl
     )
 }
 
@@ -34,7 +38,12 @@ data class HistoryEntity(
     val viewsText: String,
     val thumbnailUrl: String,
     val lastPlayedAt: Long = System.currentTimeMillis(),
-    val lastPositionMs: Long = 0L
+    val lastPositionMs: Long = 0L,
+    val channelUrl: String = "",
+    val channelAvatarUrl: String = "",
+    val watchedSeconds: Long = 0L,
+    val completionRatio: Float = 0f,
+    val watchCount: Int = 1
 ) {
     fun toTrackItem(): TrackItem = TrackItem(
         videoId = videoId,
@@ -42,7 +51,9 @@ data class HistoryEntity(
         channel = channel,
         durationSec = durationSec,
         viewsText = viewsText,
-        thumbnailUrl = thumbnailUrl
+        thumbnailUrl = thumbnailUrl,
+        channelAvatarUrl = channelAvatarUrl,
+        channelUrl = channelUrl
     )
 }
 
@@ -57,14 +68,14 @@ object DownloadStatus {
 
 @Entity(tableName = "downloads")
 data class DownloadEntity(
-    @PrimaryKey val id: String, // "${videoId}_${mediaType}_${targetHeight}"
+    @PrimaryKey val id: String,
     val videoId: String,
     val title: String,
     val channel: String,
     val durationSec: Long,
     val thumbnailUrl: String,
     val localFilePath: String,
-    val mediaType: String, // "VIDEO" or "AUDIO"
+    val mediaType: String,
     val targetHeight: Int,
     val qualityLabel: String,
     val fileSizeBytes: Long = 0L,
@@ -74,7 +85,8 @@ data class DownloadEntity(
     val totalBytes: Long = 0L,
     val workId: String = "",
     val errorMessage: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val channelUrl: String = ""
 ) {
     fun toTrackItem(): TrackItem = TrackItem(
         videoId = videoId,
@@ -85,6 +97,32 @@ data class DownloadEntity(
         thumbnailUrl = thumbnailUrl,
         localFilePath = if (status == DownloadStatus.COMPLETED) localFilePath else null,
         localMediaType = DownloadMediaType.fromValue(mediaType),
-        qualityBadge = qualityLabel
+        qualityBadge = qualityLabel,
+        channelUrl = channelUrl
     )
 }
+
+@Entity(tableName = "subscriptions")
+data class SubscriptionEntity(
+    @PrimaryKey val channelUrl: String,
+    val channelName: String,
+    val avatarUrl: String = "",
+    val bannerUrl: String = "",
+    val subscriberCount: Long = -1L,
+    val subscribedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "search_signals")
+data class SearchSignalEntity(
+    @PrimaryKey val queryNormalized: String,
+    val displayQuery: String,
+    val searchCount: Int = 1,
+    val lastSearchedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "cached_feeds")
+data class CachedFeedEntity(
+    @PrimaryKey val cacheKey: String,
+    val jsonPayload: String,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)

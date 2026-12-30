@@ -49,7 +49,8 @@ class DownloadManagerHelper(
             status = DownloadStatus.QUEUED,
             progress = 0,
             workId = id,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            channelUrl = track.channelUrl
         )
         downloadDao.upsert(entity)
         enqueueWorker(id, track.videoId, mediaType, normalizedHeight)

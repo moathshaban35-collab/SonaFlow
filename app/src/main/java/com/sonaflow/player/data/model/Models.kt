@@ -17,15 +17,22 @@ enum class UiMode(
 }
 
 enum class YouTubeCategory(
+    val cacheKey: String,
     val arabicLabel: String,
     val searchQuery: String
 ) {
-    ALL("الكل", "أحدث أغاني وفيديوهات عربية وعالمية 2026"),
-    MUSIC("موسيقى", "top arabic and global music videos 2026"),
-    TRENDING("ترند", "ترند يوتيوب اليوم مصر والعالم العربي"),
-    PODCAST("بودكاست", "بودكاست عربي مميز 2026"),
-    ARABIC_SONGS("أغاني عربية", "أحدث أغاني عربية 2026 official music video"),
-    LIVE("مباشر", "بث مباشر موسيقى هادئة lofi radio live")
+    ALL("cat_all", "الكل", "أحدث فيديوهات عربية وعالمية متنوعة 2026"),
+    GAMING("cat_gaming", "جيمنج وألعاب", "جيمنج ألعاب فيديو تختيم مراجعة ألعاب عربي 2026"),
+    ANIME("cat_anime", "أنمي وأنيميشن", "انمي ملخصات انمي ومراجعات انميشن عربي 2026"),
+    TECH("cat_tech", "تقنية وبرمجة", "تقنية مراجعات هواتف ذكاء اصطناعي وبرمجة عربي 2026"),
+    MOVIES("cat_movies", "أفلام ومسلسلات", "ملخص أفلام ومراجعة مسلسلات سينما عربي 2026"),
+    MUSIC("cat_music", "موسيقى", "أحدث أغاني عربية وعالمية 2026 official music video"),
+    PODCAST("cat_podcast", "بودكاست", "بودكاست عربي مميز حوار ثقافي 2026"),
+    SPORTS("cat_sports", "رياضة", "ملخص مباريات كرة قدم أهداف وتحليل رياضي 2026"),
+    COMEDY("cat_comedy", "كوميديا", "كوميديا مقاطع مضحكة ستاند اب كوميدي عربي"),
+    SCIENCE("cat_science", "علوم ووثائقيات", "وثائقي علمي فضاء تاريخ وعلوم بالعربي"),
+    TRENDING("cat_trending", "ترند", "ترند يوتيوب اليوم مصر والعالم العربي"),
+    LIVE("cat_live", "مباشر", "بث مباشر عربي أخبار ألعاب موسيقى live")
 }
 
 enum class SeekStepOption(
@@ -103,11 +110,23 @@ data class TrackItem(
     val localFilePath: String? = null,
     val localMediaType: DownloadMediaType? = null,
     val qualityBadge: String? = null,
-    val channelAvatarUrl: String = ""
+    val channelAvatarUrl: String = "",
+    val channelUrl: String = "",
+    val uploadDateMs: Long = 0L
 ) {
     val isOffline: Boolean get() = !localFilePath.isNullOrBlank()
     val youtubeUrl: String get() = "https://www.youtube.com/watch?v=$videoId"
 }
+
+data class ChannelProfile(
+    val channelUrl: String,
+    val name: String,
+    val avatarUrl: String,
+    val bannerUrl: String,
+    val subscriberCount: Long,
+    val description: String,
+    val isVerified: Boolean = false
+)
 
 data class VideoStreamOption(
     val url: String,
@@ -188,7 +207,8 @@ data class ExtractedMedia(
     val hlsUrl: String? = null,
     val sourceEngine: String = "NewPipeExtractor",
     val relatedTracks: List<TrackItem> = emptyList(),
-    val channelAvatarUrl: String = ""
+    val channelAvatarUrl: String = "",
+    val channelUrl: String = ""
 ) {
     fun bestAudio(preferM4a: Boolean = true): AudioStreamOption? {
         if (audioStreams.isEmpty()) return null
@@ -475,6 +495,15 @@ object FormatUtils {
             count >= 1_000_000L -> String.format(Locale.US, "%.1f مليون مشاهدة", count / 1_000_000.0)
             count >= 1_000L -> String.format(Locale.US, "%.1f ألف مشاهدة", count / 1_000.0)
             else -> "$count مشاهدة"
+        }
+    }
+
+    fun formatSubscribers(count: Long): String {
+        if (count <= 0L) return ""
+        return when {
+            count >= 1_000_000L -> String.format(Locale.US, "%.2f مليون مشترك", count / 1_000_000.0)
+            count >= 1_000L -> String.format(Locale.US, "%.1f ألف مشترك", count / 1_000.0)
+            else -> "$count مشترك"
         }
     }
 

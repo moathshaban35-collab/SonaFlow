@@ -110,6 +110,13 @@
                 android:layout_height="match_parent" />
 
             <include
+                android:id="@+id/includeTabSubscriptions"
+                layout="@layout/tab_subscriptions"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <include
                 android:id="@+id/includeTabSearch"
                 layout="@layout/tab_search"
                 android:layout_width="match_parent"
@@ -126,6 +133,14 @@
             <include
                 android:id="@+id/includeTabBackground"
                 layout="@layout/tab_background"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <!-- Dedicated Full Channel Browsing Screen Overlay (below Mini-Player so user can browse while listening) -->
+            <include
+                android:id="@+id/includeChannelScreen"
+                layout="@layout/layout_channel_screen"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:visibility="gone" />
@@ -697,15 +712,42 @@
                             android:textSize="18sp"
                             android:textStyle="bold" />
 
-                        <TextView
-                            android:id="@+id/tvPlayerChannel"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="13sp" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tvPlayerChannel"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:maxLines="1"
+                                android:paddingVertical="2dp"
+                                android:textColor="@color/citrus_orange_light"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnSpotifySubscribe"
+                                android:layout_width="wrap_content"
+                                android:layout_height="28dp"
+                                android:layout_marginStart="8dp"
+                                android:background="@drawable/bg_pill_orange"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:paddingHorizontal="12dp"
+                                android:text="@string/btn_subscribe"
+                                android:textColor="@color/text_on_orange"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <FrameLayout
@@ -1158,7 +1200,7 @@
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
 
-                        <!-- Channel Row -->
+                        <!-- Channel Row (Clickable Avatar & Name + Subscribe Button) -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -1166,50 +1208,76 @@
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
-                            <FrameLayout
-                                android:layout_width="36dp"
-                                android:layout_height="36dp"
-                                android:background="@drawable/bg_circle_espresso">
-
-                                <TextView
-                                    android:id="@+id/tvYtWatchAvatarInitial"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="match_parent"
-                                    android:gravity="center"
-                                    android:text="S"
-                                    android:textColor="@color/citrus_orange"
-                                    android:textSize="15sp"
-                                    android:textStyle="bold" />
-
-                                <com.google.android.material.imageview.ShapeableImageView
-                                    android:id="@+id/ivYtWatchAvatar"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="match_parent"
-                                    android:scaleType="centerCrop"
-                                    app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.Full" />
-                            </FrameLayout>
-
-                            <TextView
-                                android:id="@+id/tvYtWatchChannel"
+                            <LinearLayout
+                                android:id="@+id/ytWatchChannelClickable"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:layout_marginHorizontal="10dp"
                                 android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:maxLines="1"
-                                android:textColor="@color/text_primary"
-                                android:textSize="14sp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <FrameLayout
+                                    android:layout_width="38dp"
+                                    android:layout_height="38dp"
+                                    android:background="@drawable/bg_circle_espresso">
+
+                                    <TextView
+                                        android:id="@+id/tvYtWatchAvatarInitial"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="match_parent"
+                                        android:gravity="center"
+                                        android:text="S"
+                                        android:textColor="@color/citrus_orange"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <com.google.android.material.imageview.ShapeableImageView
+                                        android:id="@+id/ivYtWatchAvatar"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="match_parent"
+                                        android:scaleType="centerCrop"
+                                        app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.Full" />
+                                </FrameLayout>
+
+                                <TextView
+                                    android:id="@+id/tvYtWatchChannel"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginHorizontal="10dp"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/btnYtWatchSubscribe"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_pill_orange"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:paddingHorizontal="14dp"
+                                android:text="@string/btn_subscribe"
+                                android:textColor="@color/text_on_orange"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/btnYtWatchAudioVinylToggle"
                                 android:layout_width="wrap_content"
-                                android:layout_height="32dp"
+                                android:layout_height="34dp"
                                 android:background="@drawable/bg_pill_dark"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center"
-                                android:paddingHorizontal="12dp"
+                                android:paddingHorizontal="10dp"
                                 android:text="وضع الصوت"
                                 android:textColor="@color/citrus_orange_light"
                                 android:textSize="11sp"

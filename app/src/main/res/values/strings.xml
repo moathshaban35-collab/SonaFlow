@@ -94,4 +94,16 @@
     <!-- Seek Step Setting -->
     <string name="seek_step_title">مدة التقديم والترجيع</string>
     <string name="seek_step_subtitle">النقر المزدوج يمين الفيديو للتقديم ويسار الفيديو للترجيع</string>
+
+    <!-- Subscriptions & Channel Browsing -->
+    <string name="nav_subscriptions">الاشتراكات</string>
+    <string name="btn_subscribe">اشتراك</string>
+    <string name="btn_subscribed">مشترك ✓</string>
+    <string name="subs_all_channels">الكل</string>
+    <string name="subs_empty_title">لا توجد اشتراكات بعد</string>
+    <string name="subs_empty_sub">اضغط «اشتراك» داخل أي فيديو أو صفحة قناة لتتابع أحدث الفيديوهات هنا</string>
+    <string name="subs_open_channel">فتح القناة</string>
+    <string name="channel_videos_header">فيديوهات القناة</string>
+    <string name="action_go_to_channel">الانتقال إلى القناة</string>
+    <string name="channel_loading">جاري تحميل القناة...</string>
 </resources>

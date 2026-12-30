@@ -88,6 +88,30 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/menuActionOpenChannel"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:src="@drawable/ic_channel"
+            app:tint="@color/citrus_orange" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="14dp"
+            android:text="@string/action_go_to_channel"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/menuActionDownload"
         android:layout_width="match_parent"
         android:layout_height="48dp"

@@ -1,6 +1,7 @@
 package com.sonaflow.player.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -20,7 +21,6 @@ import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
-import android.annotation.SuppressLint
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.Gravity
@@ -51,18 +51,23 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.LinearLayoutManager
-import coil.ImageLoader
+import androidx.recyclerview.widget.RecyclerView
+import coil.imageLoader
 import coil.load
 import coil.request.ImageRequest
+import coil.size.Scale
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.sonaflow.player.R
 import com.sonaflow.player.SonaFlowApp
+import com.sonaflow.player.data.cache.FeedCacheManager
 import com.sonaflow.player.data.db.DownloadEntity
 import com.sonaflow.player.data.db.DownloadStatus
 import com.sonaflow.player.data.db.FavoriteEntity
+import com.sonaflow.player.data.db.SubscriptionEntity
 import com.sonaflow.player.data.model.BackgroundMode
+import com.sonaflow.player.data.model.ChannelProfile
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.QualityOption
@@ -75,15 +80,21 @@ import com.sonaflow.player.databinding.ActivityMainBinding
 import com.sonaflow.player.databinding.SheetDownloadBinding
 import com.sonaflow.player.databinding.SheetQualityBinding
 import com.sonaflow.player.databinding.SheetTrackMenuBinding
+import com.sonaflow.player.extractor.ChannelSession
 import com.sonaflow.player.extractor.YouTubeRepository
 import com.sonaflow.player.player.ActivePlaybackUiState
 import com.sonaflow.player.player.PlaybackStateHolder
 import com.sonaflow.player.player.SonaFlowPlaybackService
 import com.sonaflow.player.ui.adapters.CarouselTrackAdapter
+import com.sonaflow.player.ui.adapters.ChannelListRow
+import com.sonaflow.player.ui.adapters.ChannelVideosAdapter
 import com.sonaflow.player.ui.adapters.DownloadAdapter
+import com.sonaflow.player.ui.adapters.SubscribedChannelChipItem
+import com.sonaflow.player.ui.adapters.SubscribedChannelsAdapter
 import com.sonaflow.player.ui.adapters.SuggestionAdapter
 import com.sonaflow.player.ui.adapters.VerticalTrackAdapter
 import com.sonaflow.player.ui.adapters.YouTubeFeedAdapter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -102,6 +113,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var latestAdapter: VerticalTrackAdapter
     private lateinit var youtubeFeedAdapter: YouTubeFeedAdapter
     private lateinit var ytRelatedAdapter: VerticalTrackAdapter
+    private lateinit var subscribedChannelsAdapter: SubscribedChannelsAdapter
+    private lateinit var subscriptionsFeedAdapter: YouTubeFeedAdapter
+    private lateinit var channelVideosAdapter: ChannelVideosAdapter
     private lateinit var searchResultsAdapter: VerticalTrackAdapter
     private lateinit var suggestionAdapter: SuggestionAdapter
     private lateinit var libraryTracksAdapter: VerticalTrackAdapter
@@ -113,6 +127,13 @@ class MainActivity : AppCompatActivity() {
     private var favoritesList: List<TrackItem> = emptyList()
     private var historyList: List<TrackItem> = emptyList()
     private var downloadsList: List<DownloadEntity> = emptyList()
+    private var subscriptionsList: List<SubscriptionEntity> = emptyList()
+    private var allSubscriptionFeedTracks: List<TrackItem> = emptyList()
+    private var selectedSubscriptionChannelUrl: String? = null // null = All
+
+    private var activeChannelSession: ChannelSession? = null
+    private var isChannelScreenOpen = false
+    private var isLoadingMoreChannelVideos = false
 
     private var activeLibrarySubTab = LibrarySubTab.FAVORITES
     private var selectedYouTubeCategory = YouTubeCategory.ALL
@@ -125,6 +146,10 @@ class MainActivity : AppCompatActivity() {
     private var suggestionJob: Job? = null
     private var searchJob: Job? = null
     private var ytCategoryJob: Job? = null
+    private var homeFeedJob: Job? = null
+    private var subsFeedJob: Job? = null
+    private var channelLoadJob: Job? = null
+    private var channelNextPageJob: Job? = null
     private var progressUpdaterJob: Job? = null
     private var seekOverlayFadeJob: Job? = null
 
@@ -184,6 +209,8 @@ class MainActivity : AppCompatActivity() {
         registerPipBroadcastReceiver()
         setupBottomNavigation()
         setupHomeTab()
+        setupSubscriptionsTab()
+        setupChannelScreen()
         setupSearchTab()
         setupLibraryTab()
         setupBackgroundSettingsTab()
@@ -191,7 +218,10 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
         observeAppState()
 
-        loadHomeFeeds()
+        loadHomeFeeds(forceRefresh = false)
+        if (app.prefs.uiMode == UiMode.YOUTUBE) {
+            loadYouTubeCategory(selectedYouTubeCategory, forceRefresh = false)
+        }
         handleIncomingIntent(intent)
     }
 
@@ -223,15 +253,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        // When Background Audio-Only mode is active and user leaves the app (not entering PiP),
-        // detach the video surface so playback stays smooth and battery-efficient in MediaSessionService.
         if (!isInPictureInPictureMode && app.prefs.backgroundMode == BackgroundMode.AUDIO) {
             binding.playerView.player = null
         }
     }
 
     override fun onDestroy() {
+        suggestionJob?.cancel()
+        searchJob?.cancel()
+        ytCategoryJob?.cancel()
+        homeFeedJob?.cancel()
+        subsFeedJob?.cancel()
+        channelLoadJob?.cancel()
+        channelNextPageJob?.cancel()
         progressUpdaterJob?.cancel()
+        seekOverlayFadeJob?.cancel()
         runCatching { unregisterReceiver(pipActionReceiver) }
         mediaController?.removeListener(playerListener)
         binding.playerView.player = null
@@ -278,9 +314,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Reliable Play / Pause / Resume driven directly by MediaController state (zero local boolean desync).
-     */
     private fun togglePlayPause() {
         val ctrl = mediaController ?: return
         if (ctrl.isPlaying || (ctrl.playWhenReady && ctrl.playbackState == Player.STATE_BUFFERING)) {
@@ -322,7 +355,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // In YouTube Mode default to Video view unless user picked an offline Audio-Only download
         if (track.isOffline && track.localMediaType == DownloadMediaType.AUDIO) {
             setPlayerViewMode(audioOnly = true)
         } else if (app.prefs.uiMode == UiMode.YOUTUBE) {
@@ -380,14 +412,9 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "تم التبديل إلى ${next.arabicLabel}", Toast.LENGTH_SHORT).show()
     }
 
-    /**
-     * Switches smoothly between Spotify-style UI and YouTube-style UI without interrupting
-     * active audio/video playback or recreating PlayerView.
-     */
     private fun applyUiMode(mode: UiMode) {
         val isYoutube = mode == UiMode.YOUTUBE
 
-        // 1. Top Bar quick switch button shows the mode user can switch to
         if (isYoutube) {
             binding.ivTopBrandIcon.setImageResource(R.drawable.ic_youtube_play)
             binding.ivTopUiMode.setImageResource(R.drawable.ic_music_note)
@@ -402,7 +429,6 @@ class MainActivity : AppCompatActivity() {
             binding.tvPlayerUiModeText.text = UiMode.YOUTUBE.shortLabel
         }
 
-        // 2. Settings / الخلفية UI Mode Cards
         val bg = binding.includeTabBackground
         bg.optionUiSpotify.setBackgroundResource(
             if (!isYoutube) R.drawable.bg_espresso_card_selected else R.drawable.bg_espresso_card
@@ -413,14 +439,12 @@ class MainActivity : AppCompatActivity() {
         bg.ivCheckUiSpotify.isVisible = !isYoutube
         bg.ivCheckUiYoutube.isVisible = isYoutube
 
-        // 3. Home Tab: Spotify Home vs YouTube Feed
         binding.includeTabHome.spotifyHomeContainer.isVisible = !isYoutube
         binding.includeTabHome.youtubeHomeContainer.isVisible = isYoutube
         if (isYoutube && youtubeFeedTracks.isEmpty()) {
             loadYouTubeCategory(selectedYouTubeCategory, forceRefresh = false)
         }
 
-        // 4. Player / Watch Screen layout (only if not currently in PiP or Fullscreen)
         if (!isInPictureInPictureMode && !isFullscreen) {
             applyNormalPlayerModeLayout(mode)
         }
@@ -513,9 +537,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePipParams() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
-        runCatching {
-            setPictureInPictureParams(buildPipParams())
-        }
+        runCatching { setPictureInPictureParams(buildPipParams()) }
     }
 
     private fun enterPipNow() {
@@ -531,9 +553,7 @@ class MainActivity : AppCompatActivity() {
         binding.videoAspectWrapper.isVisible = true
         binding.vinylStageContainer.isVisible = false
         binding.playerView.player = mediaController
-        runCatching {
-            enterPictureInPictureMode(buildPipParams())
-        }
+        runCatching { enterPictureInPictureMode(buildPipParams()) }
     }
 
     override fun onUserLeaveHint() {
@@ -553,7 +573,6 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
-            // Hide ALL app chrome and expand PlayerView to fill 100% of the PiP window!
             binding.appShellContainer.isVisible = false
             binding.playerOverlayContainer.isVisible = true
             binding.playerHeader.isVisible = false
@@ -586,10 +605,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Shapes the shared PlayerView container cleanly for Spotify rounded 16:9 card,
-     * YouTube edge-to-edge 16:9 watch player, or 100% full-bleed PiP / Fullscreen.
-     */
     private fun applyVideoStageStyle(style: VideoStageStyle) {
         val stageLp = binding.mediaStageContainer.layoutParams as LinearLayout.LayoutParams
         val wrapperLp = binding.videoAspectWrapper.layoutParams
@@ -636,7 +651,7 @@ class MainActivity : AppCompatActivity() {
         binding.videoCardContainer.layoutParams = cardLp
     }
 
-    // ==================== FULLSCREEN MODE (WITH FIXED LTR SEEKBAR) ====================
+    // ==================== FULLSCREEN MODE ====================
 
     private fun toggleFullscreen() {
         if (isAudioOnlyView) {
@@ -665,7 +680,6 @@ class MainActivity : AppCompatActivity() {
             binding.videoCornerOverlay.isVisible = false
             binding.fullscreenControlsBar.isVisible = true
 
-            // Enforce LTR direction & 0..1000 max before syncing immediate progress
             binding.fullscreenControlsBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
             binding.fsSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
             binding.fsSeekBar.max = SeekBarMath.SEEK_BAR_MAX
@@ -687,14 +701,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== TAB NAVIGATION & SCREENS ====================
+    // ==================== TAB NAVIGATION ====================
 
     private fun setupBottomNavigation() {
         binding.btnTopUiMode.setOnClickListener { toggleUiMode() }
         binding.btnTopSettings.setOnClickListener {
+            closeChannelScreen()
             binding.bottomNav.selectedItemId = R.id.nav_background
         }
         binding.bottomNav.setOnItemSelectedListener { item ->
+            closeChannelScreen()
             showTab(item.itemId)
             true
         }
@@ -703,36 +719,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTab(tabId: Int) {
         binding.includeTabHome.root.isVisible = tabId == R.id.nav_home
+        binding.includeTabSubscriptions.root.isVisible = tabId == R.id.nav_subscriptions
         binding.includeTabSearch.root.isVisible = tabId == R.id.nav_search
         binding.includeTabLibrary.root.isVisible = tabId == R.id.nav_library
         binding.includeTabBackground.root.isVisible = tabId == R.id.nav_background
+
+        if (tabId == R.id.nav_subscriptions && subscriptionsList.isNotEmpty() && allSubscriptionFeedTracks.isEmpty()) {
+            loadSubscriptionsFeed(forceRefresh = false)
+        }
     }
+
+    // ==================== HOME TAB (SPOTIFY + PERSONALIZED YOUTUBE TOPICS) ====================
 
     private fun setupHomeTab() {
         val home = binding.includeTabHome
 
-        // --- Spotify Home Adapters ---
         recentAdapter = CarouselTrackAdapter { track, list, index ->
             playTrackFromList(track, list, index)
         }
         home.rvRecentCarousel.layoutManager =
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         home.rvRecentCarousel.adapter = recentAdapter
+        home.rvRecentCarousel.setItemViewCacheSize(12)
 
         latestAdapter = VerticalTrackAdapter(
             onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
-            onMoreClick = { track -> showTrackMenuSheet(track) }
+            onMoreClick = { track -> showTrackMenuSheet(track) },
+            onChannelClick = { track -> openChannelFromTrack(track) }
         )
         home.rvLatestList.layoutManager = LinearLayoutManager(this)
         home.rvLatestList.adapter = latestAdapter
+        home.rvLatestList.setItemViewCacheSize(16)
 
-        // --- YouTube Home Adapter & Category Chips ---
         youtubeFeedAdapter = YouTubeFeedAdapter(
             onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
-            onMoreClick = { track -> showTrackMenuSheet(track) }
+            onMoreClick = { track -> showTrackMenuSheet(track) },
+            onChannelClick = { track -> openChannelFromTrack(track) }
         )
         home.rvYoutubeFeed.layoutManager = LinearLayoutManager(this)
         home.rvYoutubeFeed.adapter = youtubeFeedAdapter
+        home.rvYoutubeFeed.setHasFixedSize(true)
+        home.rvYoutubeFeed.setItemViewCacheSize(14)
         renderYouTubeCategoryChips()
 
         home.homeSwipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.citrus_orange))
@@ -743,16 +770,15 @@ class MainActivity : AppCompatActivity() {
             if (app.prefs.uiMode == UiMode.YOUTUBE) {
                 loadYouTubeCategory(selectedYouTubeCategory, forceRefresh = true)
             } else {
-                loadHomeFeeds()
+                loadHomeFeeds(forceRefresh = true)
             }
         }
 
-        // Hero Shuffle Button ("تشغيل عشوائي")
         home.btnHeroShuffle.setOnClickListener {
             val pool = (homeFeedTracks + favoritesList).distinctBy { it.videoId }
             if (pool.isEmpty()) {
                 Toast.makeText(this, "جاري تحميل الموسيقى...", Toast.LENGTH_SHORT).show()
-                loadHomeFeeds()
+                loadHomeFeeds(forceRefresh = true)
                 return@setOnClickListener
             }
             val shuffled = pool.shuffled()
@@ -798,18 +824,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Stale-while-revalidate topic loader:
+     * - Displays Room/memory cached feed instantly (0ms spinner)
+     * - Powers "الكل" (For You) with our on-device RecommendationEngine
+     * - Cancels previous stale coroutine immediately when switching topics
+     */
     private fun loadYouTubeCategory(category: YouTubeCategory, forceRefresh: Boolean) {
         val home = binding.includeTabHome
-        home.ytHomeLoadingIndicator.isVisible = true
         ytCategoryJob?.cancel()
         ytCategoryJob = lifecycleScope.launch {
+            val cacheKey = if (category == YouTubeCategory.ALL) FeedCacheManager.KEY_FOR_YOU else category.cacheKey
+            val cached = app.feedCache.get(cacheKey, FeedCacheManager.DEFAULT_TTL_MS)
+
+            if (cached != null && cached.items.isNotEmpty()) {
+                youtubeFeedTracks = cached.items
+                youtubeFeedAdapter.submitList(cached.items) {
+                    home.rvYoutubeFeed.scrollToPosition(0)
+                }
+                if (!forceRefresh && cached.isFresh) {
+                    home.ytHomeLoadingIndicator.isVisible = false
+                    home.homeSwipeRefresh.isRefreshing = false
+                    return@launch
+                }
+            }
+
+            home.ytHomeLoadingIndicator.isVisible = true
             try {
-                val items = app.youtubeRepository.fetchYouTubeCategoryFeed(category, forceRefresh)
-                youtubeFeedTracks = items
-                youtubeFeedAdapter.submitList(items)
-                home.rvYoutubeFeed.scrollToPosition(0)
+                val freshItems = if (category == YouTubeCategory.ALL) {
+                    app.recommendationEngine.buildPersonalizedForYouFeed(forceRefresh = true)
+                } else {
+                    val fetched = app.youtubeRepository.fetchYouTubeCategoryFeed(category, forceRefresh)
+                    if (fetched.isNotEmpty()) {
+                        app.feedCache.put(cacheKey, fetched)
+                    }
+                    fetched
+                }
+
+                if (freshItems.isNotEmpty()) {
+                    youtubeFeedTracks = freshItems
+                    youtubeFeedAdapter.submitList(freshItems) {
+                        if (cached == null || forceRefresh) {
+                            home.rvYoutubeFeed.scrollToPosition(0)
+                        }
+                    }
+                }
             } catch (_: Exception) {
-                Toast.makeText(this@MainActivity, "تعذر تحميل الفيديوهات — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                if (cached == null) {
+                    Toast.makeText(this@MainActivity, "تعذر تحميل الفيديوهات — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 home.ytHomeLoadingIndicator.isVisible = false
                 home.homeSwipeRefresh.isRefreshing = false
@@ -817,36 +880,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadHomeFeeds() {
+    private fun loadHomeFeeds(forceRefresh: Boolean) {
         val home = binding.includeTabHome
-        home.homeLoadingIndicator.isVisible = true
-        lifecycleScope.launch {
+        homeFeedJob?.cancel()
+        homeFeedJob = lifecycleScope.launch {
+            val cached = app.feedCache.get(FeedCacheManager.KEY_SPOTIFY_HOME, FeedCacheManager.DEFAULT_TTL_MS)
+            if (cached != null && cached.items.isNotEmpty()) {
+                applySpotifyHomeFeed(cached.items)
+                if (!forceRefresh && cached.isFresh) {
+                    home.homeLoadingIndicator.isVisible = false
+                    home.homeSwipeRefresh.isRefreshing = false
+                    return@launch
+                }
+            }
+
+            home.homeLoadingIndicator.isVisible = true
             try {
                 val bundle = app.youtubeRepository.fetchHomeFeeds()
-                homeFeedTracks = bundle.latestAdditions
-                dailyFeaturedTrack = bundle.featuredDaily
-
-                latestAdapter.submitList(homeFeedTracks)
-
-                if (selectedYouTubeCategory == YouTubeCategory.ALL && youtubeFeedTracks.isEmpty()) {
-                    youtubeFeedTracks = bundle.latestAdditions
-                    youtubeFeedAdapter.submitList(bundle.latestAdditions)
-                }
-
-                if (historyList.isEmpty()) {
-                    recentAdapter.submitList(bundle.arabicHits.take(10))
-                }
-
-                bundle.featuredDaily?.let { daily ->
-                    home.tvDailyTitle.text = daily.title
-                    home.tvDailyChannel.text = daily.channel
-                    home.ivDailyThumb.load(daily.thumbnailUrl) {
-                        crossfade(true)
-                        placeholder(R.drawable.bg_thumb_placeholder)
-                    }
+                if (bundle.latestAdditions.isNotEmpty()) {
+                    app.feedCache.put(FeedCacheManager.KEY_SPOTIFY_HOME, bundle.latestAdditions)
+                    applySpotifyHomeFeed(bundle.latestAdditions, bundle.featuredDaily, bundle.arabicHits)
                 }
             } catch (_: Exception) {
-                Toast.makeText(this@MainActivity, "تعذر تحديث القائمة — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                if (cached == null) {
+                    Toast.makeText(this@MainActivity, "تعذر تحديث القائمة — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 home.homeLoadingIndicator.isVisible = false
                 home.homeSwipeRefresh.isRefreshing = false
@@ -854,15 +912,415 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySpotifyHomeFeed(
+        tracks: List<TrackItem>,
+        featuredOverride: TrackItem? = null,
+        arabicOverride: List<TrackItem>? = null
+    ) {
+        val home = binding.includeTabHome
+        homeFeedTracks = tracks
+        dailyFeaturedTrack = featuredOverride ?: tracks.firstOrNull()
+        latestAdapter.submitList(tracks)
+
+        if (historyList.isEmpty()) {
+            recentAdapter.submitList((arabicOverride ?: tracks).take(10))
+        }
+
+        dailyFeaturedTrack?.let { daily ->
+            home.tvDailyTitle.text = daily.title
+            home.tvDailyChannel.text = daily.channel
+            home.ivDailyThumb.load(daily.thumbnailUrl) {
+                size(160, 160)
+                scale(Scale.FILL)
+                placeholder(R.drawable.bg_thumb_placeholder)
+            }
+        }
+    }
+
+    // ==================== SUBSCRIPTIONS TAB ("الاشتراكات") ====================
+
+    private fun setupSubscriptionsTab() {
+        val subs = binding.includeTabSubscriptions
+
+        subscribedChannelsAdapter = SubscribedChannelsAdapter(
+            onChipClick = { chip ->
+                selectedSubscriptionChannelUrl = chip.channelUrl
+                renderSubscribedChannelsStrip()
+                applySubscriptionsFilter()
+            },
+            onChipLongClick = { chip ->
+                chip.channelUrl?.let { openChannelScreen(it, chip.channelName) }
+            }
+        )
+        subs.rvSubscribedChannels.layoutManager =
+            LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        subs.rvSubscribedChannels.adapter = subscribedChannelsAdapter
+        subs.rvSubscribedChannels.setHasFixedSize(true)
+
+        subscriptionsFeedAdapter = YouTubeFeedAdapter(
+            onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
+            onMoreClick = { track -> showTrackMenuSheet(track) },
+            onChannelClick = { track -> openChannelFromTrack(track) }
+        )
+        subs.rvSubscriptionsFeed.layoutManager = LinearLayoutManager(this)
+        subs.rvSubscriptionsFeed.adapter = subscriptionsFeedAdapter
+        subs.rvSubscriptionsFeed.setHasFixedSize(true)
+        subs.rvSubscriptionsFeed.setItemViewCacheSize(14)
+
+        subs.subsSwipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.citrus_orange))
+        subs.subsSwipeRefresh.setProgressBackgroundColorSchemeColor(
+            ContextCompat.getColor(this, R.color.surface_card_elevated)
+        )
+        subs.subsSwipeRefresh.setOnRefreshListener {
+            loadSubscriptionsFeed(forceRefresh = true)
+        }
+
+        subs.btnSubsOpenChannel.setOnClickListener {
+            val url = selectedSubscriptionChannelUrl ?: return@setOnClickListener
+            val sub = subscriptionsList.firstOrNull { it.channelUrl == url }
+            openChannelScreen(url, sub?.channelName.orEmpty())
+        }
+    }
+
+    private fun renderSubscribedChannelsStrip() {
+        val subs = binding.includeTabSubscriptions
+        val hasSubs = subscriptionsList.isNotEmpty()
+        subs.subsChannelsHeader.isVisible = hasSubs
+        subs.subsEmptyState.isVisible = !hasSubs
+        subs.subsSwipeRefresh.isVisible = hasSubs
+
+        if (!hasSubs) {
+            selectedSubscriptionChannelUrl = null
+            subscriptionsFeedAdapter.submitList(emptyList())
+            return
+        }
+
+        if (selectedSubscriptionChannelUrl != null &&
+            subscriptionsList.none { it.channelUrl == selectedSubscriptionChannelUrl }
+        ) {
+            selectedSubscriptionChannelUrl = null
+        }
+
+        val chips = buildList {
+            add(
+                SubscribedChannelChipItem(
+                    channelUrl = null,
+                    channelName = getString(R.string.subs_all_channels),
+                    avatarUrl = "",
+                    isSelected = selectedSubscriptionChannelUrl == null
+                )
+            )
+            for (s in subscriptionsList) {
+                add(
+                    SubscribedChannelChipItem(
+                        channelUrl = s.channelUrl,
+                        channelName = s.channelName,
+                        avatarUrl = s.avatarUrl,
+                        isSelected = selectedSubscriptionChannelUrl == s.channelUrl
+                    )
+                )
+            }
+        }
+        subscribedChannelsAdapter.submitList(chips)
+
+        val activeSub = subscriptionsList.firstOrNull { it.channelUrl == selectedSubscriptionChannelUrl }
+        subs.subsFilterBar.isVisible = activeSub != null
+        if (activeSub != null) {
+            subs.tvSubsFilterLabel.text = "فيديوهات ${activeSub.channelName}"
+        }
+    }
+
+    private fun applySubscriptionsFilter() {
+        val filterUrl = selectedSubscriptionChannelUrl
+        val filtered = if (filterUrl == null) {
+            allSubscriptionFeedTracks
+        } else {
+            val subName = subscriptionsList.firstOrNull { it.channelUrl == filterUrl }?.channelName
+            allSubscriptionFeedTracks.filter {
+                it.channelUrl == filterUrl ||
+                    (!subName.isNullOrBlank() && it.channel.equals(subName, ignoreCase = true))
+            }
+        }
+        subscriptionsFeedAdapter.submitList(filtered)
+    }
+
+    private fun loadSubscriptionsFeed(forceRefresh: Boolean) {
+        val subs = binding.includeTabSubscriptions
+        if (subscriptionsList.isEmpty()) {
+            subs.subsSwipeRefresh.isRefreshing = false
+            subs.subsLoadingBar.isVisible = false
+            return
+        }
+
+        subsFeedJob?.cancel()
+        subsFeedJob = lifecycleScope.launch {
+            val cached = app.feedCache.get(
+                FeedCacheManager.KEY_SUBSCRIPTIONS_FEED,
+                FeedCacheManager.SUBSCRIPTIONS_TTL_MS
+            )
+            if (cached != null && cached.items.isNotEmpty()) {
+                allSubscriptionFeedTracks = cached.items
+                applySubscriptionsFilter()
+                if (!forceRefresh && cached.isFresh) {
+                    subs.subsLoadingBar.isVisible = false
+                    subs.subsSwipeRefresh.isRefreshing = false
+                    return@launch
+                }
+            }
+
+            subs.subsLoadingBar.isVisible = true
+            try {
+                val fresh = app.youtubeRepository.fetchSubscriptionsFeed(subscriptionsList)
+                if (fresh.isNotEmpty()) {
+                    allSubscriptionFeedTracks = fresh
+                    app.feedCache.put(FeedCacheManager.KEY_SUBSCRIPTIONS_FEED, fresh)
+                    applySubscriptionsFilter()
+                }
+            } catch (_: Exception) {
+                if (cached == null) {
+                    Toast.makeText(this@MainActivity, "تعذر تحديث الاشتراكات", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                subs.subsLoadingBar.isVisible = false
+                subs.subsSwipeRefresh.isRefreshing = false
+            }
+        }
+    }
+
+    private fun toggleSubscription(
+        channelUrl: String?,
+        channelName: String,
+        avatarUrl: String = "",
+        bannerUrl: String = "",
+        subscriberCount: Long = -1L
+    ) {
+        lifecycleScope.launch {
+            val resolvedUrl = app.youtubeRepository.resolveChannelUrl(channelUrl, channelName)
+            if (resolvedUrl.isNullOrBlank()) {
+                Toast.makeText(this@MainActivity, "تعذر تحديد رابط القناة للاشتراك", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val dao = app.database.subscriptionDao()
+            val alreadySubscribed = dao.isSubscribed(resolvedUrl)
+            if (alreadySubscribed) {
+                dao.deleteByUrl(resolvedUrl)
+                Toast.makeText(this@MainActivity, "تم إلغاء الاشتراك من $channelName", Toast.LENGTH_SHORT).show()
+            } else {
+                dao.upsert(
+                    SubscriptionEntity(
+                        channelUrl = resolvedUrl,
+                        channelName = channelName.ifBlank { "قناة يوتيوب" },
+                        avatarUrl = avatarUrl,
+                        bannerUrl = bannerUrl,
+                        subscriberCount = subscriberCount,
+                        subscribedAt = System.currentTimeMillis()
+                    )
+                )
+                Toast.makeText(this@MainActivity, "تم الاشتراك في $channelName ✓", Toast.LENGTH_SHORT).show()
+            }
+            // Refresh unified subscriptions feed silently in the background
+            loadSubscriptionsFeed(forceRefresh = true)
+        }
+    }
+
+    private fun isSubscribedTo(channelUrl: String?, channelName: String?): Boolean {
+        if (!channelUrl.isNullOrBlank() && subscriptionsList.any { it.channelUrl == channelUrl }) {
+            return true
+        }
+        if (!channelName.isNullOrBlank() &&
+            subscriptionsList.any { it.channelName.equals(channelName, ignoreCase = true) }
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun styleSubscribeButton(button: TextView, subscribed: Boolean) {
+        if (subscribed) {
+            button.setBackgroundResource(R.drawable.bg_espresso_card_selected)
+            button.setTextColor(ContextCompat.getColor(this, R.color.citrus_orange))
+            button.text = getString(R.string.btn_subscribed)
+        } else {
+            button.setBackgroundResource(R.drawable.bg_pill_orange)
+            button.setTextColor(ContextCompat.getColor(this, R.color.text_on_orange))
+            button.text = getString(R.string.btn_subscribe)
+        }
+    }
+
+    // ==================== FULL CHANNEL BROWSING SCREEN ("تصفح القنوات") ====================
+
+    private fun setupChannelScreen() {
+        val ch = binding.includeChannelScreen
+
+        channelVideosAdapter = ChannelVideosAdapter(
+            onToggleSubscribe = { profile ->
+                toggleSubscription(
+                    channelUrl = profile.channelUrl,
+                    channelName = profile.name,
+                    avatarUrl = profile.avatarUrl,
+                    bannerUrl = profile.bannerUrl,
+                    subscriberCount = profile.subscriberCount
+                )
+            },
+            onVideoClick = { track, list, index -> playTrackFromList(track, list, index) },
+            onMoreClick = { track -> showTrackMenuSheet(track) }
+        )
+
+        val layoutManager = LinearLayoutManager(this)
+        ch.rvChannelVideos.layoutManager = layoutManager
+        ch.rvChannelVideos.adapter = channelVideosAdapter
+        ch.rvChannelVideos.setItemViewCacheSize(16)
+
+        // Infinite-scroll pagination via ChannelTabInfo.getMoreItems(getNextPage)
+        ch.rvChannelVideos.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || isLoadingMoreChannelVideos) return
+                val session = activeChannelSession ?: return
+                if (!session.hasMore) return
+                val total = layoutManager.itemCount
+                val lastVisible = layoutManager.findLastVisibleItemPosition()
+                if (lastVisible >= total - 5) {
+                    loadMoreChannelVideos()
+                }
+            }
+        })
+
+        ch.btnChannelBack.setOnClickListener { closeChannelScreen() }
+        ch.btnChannelTopSubscribe.setOnClickListener {
+            val profile = activeChannelSession?.profile ?: return@setOnClickListener
+            toggleSubscription(
+                channelUrl = profile.channelUrl,
+                channelName = profile.name,
+                avatarUrl = profile.avatarUrl,
+                bannerUrl = profile.bannerUrl,
+                subscriberCount = profile.subscriberCount
+            )
+        }
+
+        ch.channelSwipeRefresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.citrus_orange))
+        ch.channelSwipeRefresh.setProgressBackgroundColorSchemeColor(
+            ContextCompat.getColor(this, R.color.surface_card_elevated)
+        )
+        ch.channelSwipeRefresh.setOnRefreshListener {
+            val profile = activeChannelSession?.profile
+            if (profile != null) {
+                openChannelScreen(profile.channelUrl, profile.name, forceRefresh = true)
+            } else {
+                ch.channelSwipeRefresh.isRefreshing = false
+            }
+        }
+    }
+
+    private fun openChannelFromTrack(track: TrackItem) {
+        if (isPlayerExpanded) {
+            collapsePlayerOverlay()
+        }
+        openChannelScreen(track.channelUrl, track.channel)
+    }
+
+    private fun openChannelScreen(
+        channelUrl: String?,
+        fallbackChannelName: String,
+        forceRefresh: Boolean = false
+    ) {
+        val ch = binding.includeChannelScreen
+        isChannelScreenOpen = true
+        ch.root.isVisible = true
+        ch.tvChannelTopTitle.text = fallbackChannelName.ifBlank { "القناة" }
+        styleSubscribeButton(ch.btnChannelTopSubscribe, isSubscribedTo(channelUrl, fallbackChannelName))
+
+        channelLoadJob?.cancel()
+        channelNextPageJob?.cancel()
+        isLoadingMoreChannelVideos = false
+
+        channelLoadJob = lifecycleScope.launch {
+            if (!forceRefresh && activeChannelSession?.profile?.channelUrl != channelUrl) {
+                ch.channelLoadingState.isVisible = true
+                ch.channelSwipeRefresh.isVisible = false
+            }
+            try {
+                val session = app.youtubeRepository.loadChannel(
+                    channelUrl = channelUrl,
+                    fallbackChannelName = fallbackChannelName,
+                    forceRefresh = forceRefresh
+                )
+                activeChannelSession = session
+                ch.tvChannelTopTitle.text = session.profile.name
+                renderActiveChannelSession()
+                ch.channelLoadingState.isVisible = false
+                ch.channelSwipeRefresh.isVisible = true
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, e.message ?: "تعذر فتح القناة", Toast.LENGTH_SHORT).show()
+                if (activeChannelSession == null) {
+                    closeChannelScreen()
+                }
+            } finally {
+                ch.channelLoadingState.isVisible = false
+                ch.channelSwipeRefresh.isRefreshing = false
+            }
+        }
+    }
+
+    private fun renderActiveChannelSession() {
+        val session = activeChannelSession ?: return
+        val subscribed = isSubscribedTo(session.profile.channelUrl, session.profile.name)
+        styleSubscribeButton(binding.includeChannelScreen.btnChannelTopSubscribe, subscribed)
+
+        val rows = buildList {
+            add(ChannelListRow.Header(session.profile, subscribed))
+            for (v in session.videos) {
+                add(ChannelListRow.Video(v))
+            }
+            if (isLoadingMoreChannelVideos) {
+                add(ChannelListRow.LoadingFooter)
+            }
+        }
+        channelVideosAdapter.submitList(rows)
+    }
+
+    private fun loadMoreChannelVideos() {
+        val session = activeChannelSession ?: return
+        if (!session.hasMore || isLoadingMoreChannelVideos) return
+        isLoadingMoreChannelVideos = true
+        renderActiveChannelSession()
+
+        channelNextPageJob?.cancel()
+        channelNextPageJob = lifecycleScope.launch {
+            try {
+                val updated = app.youtubeRepository.loadNextChannelPage(session)
+                activeChannelSession = updated
+            } catch (_: Exception) {
+                // Keep existing loaded items intact
+            } finally {
+                isLoadingMoreChannelVideos = false
+                renderActiveChannelSession()
+            }
+        }
+    }
+
+    private fun closeChannelScreen() {
+        if (!isChannelScreenOpen) return
+        isChannelScreenOpen = false
+        channelLoadJob?.cancel()
+        channelNextPageJob?.cancel()
+        isLoadingMoreChannelVideos = false
+        binding.includeChannelScreen.root.isVisible = false
+    }
+
+    // ==================== SEARCH TAB ====================
+
     private fun setupSearchTab() {
         val search = binding.includeTabSearch
 
         searchResultsAdapter = VerticalTrackAdapter(
             onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
-            onMoreClick = { track -> showTrackMenuSheet(track) }
+            onMoreClick = { track -> showTrackMenuSheet(track) },
+            onChannelClick = { track -> openChannelFromTrack(track) }
         )
         search.rvSearchResults.layoutManager = LinearLayoutManager(this)
         search.rvSearchResults.adapter = searchResultsAdapter
+        search.rvSearchResults.setHasFixedSize(true)
+        search.rvSearchResults.setItemViewCacheSize(16)
 
         suggestionAdapter = SuggestionAdapter { suggestion ->
             search.etSearchQuery.setText(suggestion)
@@ -873,14 +1331,14 @@ class MainActivity : AppCompatActivity() {
         search.rvSearchSuggestions.adapter = suggestionAdapter
 
         val genres = listOf(
+            "جيمنج وألعاب" to "ألعاب فيديو جيمنج تختيم عربي 2026",
+            "أنمي" to "ملخصات انمي ومراجعات انميشن عربي",
+            "تقنية وبرمجة" to "مراجعات هواتف تقنية وبرمجة ذكاء اصطناعي",
+            "أفلام ومسلسلات" to "ملخص أفلام ومراجعة مسلسلات عربي",
+            "بودكاست" to "بودكاست عربي مميز 2026",
             "أغاني عربية" to "أحدث أغاني عربية 2026",
-            "طرب أصيل" to "طرب عربي أصيل أم كلثوم عبدالحليم",
-            "مهرجانات" to "أحدث مهرجانات 2026",
-            "موسيقى هادئة" to "موسيقى عربية هادئة للاسترخاء",
-            "Lo-Fi" to "lofi hip hop chill beats",
-            "Pop Hits" to "top global pop hits official music video",
-            "بودكاست" to "بودكاست عربي مميز",
-            "تلاوات هادئة" to "تلاوة قرآنية هادئة تريح القلب"
+            "علوم ووثائقيات" to "وثائقي علمي فضاء وتاريخ بالعربي",
+            "رياضة" to "ملخص مباريات كرة قدم أهداف 2026"
         )
         search.searchGenreChipsContainer.removeAllViews()
         for ((label, query) in genres) {
@@ -948,6 +1406,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Feed search query into the local recommendation engine (strictly off main thread)
+        lifecycleScope.launch(Dispatchers.IO) {
+            app.recommendationEngine.recordSearchSignal(query)
+        }
+
         searchJob?.cancel()
         searchJob = lifecycleScope.launch {
             try {
@@ -969,15 +1432,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ==================== LIBRARY TAB ====================
+
     private fun setupLibraryTab() {
         val lib = binding.includeTabLibrary
 
         libraryTracksAdapter = VerticalTrackAdapter(
             onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
-            onMoreClick = { track -> showTrackMenuSheet(track) }
+            onMoreClick = { track -> showTrackMenuSheet(track) },
+            onChannelClick = { track -> openChannelFromTrack(track) }
         )
         lib.rvLibraryTracks.layoutManager = LinearLayoutManager(this)
         lib.rvLibraryTracks.adapter = libraryTracksAdapter
+        lib.rvLibraryTracks.setHasFixedSize(true)
+        lib.rvLibraryTracks.setItemViewCacheSize(16)
 
         downloadAdapter = DownloadAdapter(
             onPlayOffline = { clicked, completedList ->
@@ -1004,6 +1472,7 @@ class MainActivity : AppCompatActivity() {
         )
         lib.rvLibraryDownloads.layoutManager = LinearLayoutManager(this)
         lib.rvLibraryDownloads.adapter = downloadAdapter
+        lib.rvLibraryDownloads.setHasFixedSize(true)
 
         lib.tabLibFavorites.setOnClickListener { selectLibrarySubTab(LibrarySubTab.FAVORITES) }
         lib.tabLibHistory.setOnClickListener { selectLibrarySubTab(LibrarySubTab.HISTORY) }
@@ -1079,10 +1548,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ==================== BACKGROUND & SETTINGS TAB ====================
+
     private fun setupBackgroundSettingsTab() {
         val bg = binding.includeTabBackground
 
-        // UI Mode Selector Cards (Spotify vs YouTube)
         bg.optionUiSpotify.setOnClickListener {
             app.prefs.uiMode = UiMode.SPOTIFY
             Toast.makeText(this, "تم اختيار واجهة سبوتيفاي", Toast.LENGTH_SHORT).show()
@@ -1093,7 +1563,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "تم اختيار واجهة يوتيوب", Toast.LENGTH_SHORT).show()
         }
 
-        // Background Mode Selector Cards (PiP vs Audio)
         bg.optionBgPip.setOnClickListener {
             app.prefs.backgroundMode = BackgroundMode.PIP
             Toast.makeText(this, "تم تفعيل وضع النافذة العائمة (PiP)", Toast.LENGTH_SHORT).show()
@@ -1104,7 +1573,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "تم تفعيل وضع الصوت فقط في الخلفية", Toast.LENGTH_SHORT).show()
         }
 
-        // Configurable Double-Tap Seek Duration (5s / 10s / 15s)
         bg.btnSeekStep5.setOnClickListener {
             app.prefs.seekStep = SeekStepOption.SEC_5
             Toast.makeText(this, "مدة التقديم والترجيع: ${SeekStepOption.SEC_5.arabicLabel}", Toast.LENGTH_SHORT).show()
@@ -1150,7 +1618,8 @@ class MainActivity : AppCompatActivity() {
                             durationSec = extracted.durationSec,
                             viewsText = FormatUtils.formatViews(extracted.viewCount),
                             thumbnailUrl = extracted.thumbnailUrl,
-                            channelAvatarUrl = extracted.channelAvatarUrl
+                            channelAvatarUrl = extracted.channelAvatarUrl,
+                            channelUrl = extracted.channelUrl
                         )
                         showDownloadSheet(track)
                     }
@@ -1212,7 +1681,6 @@ class MainActivity : AppCompatActivity() {
     // ==================== MINI-PLAYER, SPOTIFY PLAYER, & YOUTUBE WATCH CONTROLS ====================
 
     private fun setupMiniPlayerAndFullPlayer() {
-        // Ensure consistent 0..1000 max and explicit LTR direction on ALL SeekBars
         binding.playerSeekBar.max = SeekBarMath.SEEK_BAR_MAX
         binding.playerSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
         binding.ytWatchSeekBar.max = SeekBarMath.SEEK_BAR_MAX
@@ -1246,7 +1714,7 @@ class MainActivity : AppCompatActivity() {
         // YouTube-style double-tap left/right seek + clean single-tap overlay toggle
         setupVideoDoubleTapGesture()
 
-        // Spotify Main Transport Buttons
+        // Spotify Main Transport & Channel Subscribe
         binding.btnPlayerPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnPlayerNext.setOnClickListener { mediaController?.seekToNext() }
         binding.btnPlayerPrev.setOnClickListener { mediaController?.seekToPrevious() }
@@ -1263,6 +1731,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnPlayerFavorite.setOnClickListener {
             PlaybackStateHolder.state.value.currentTrack?.let { toggleFavorite(it) }
         }
+        binding.tvPlayerChannel.setOnClickListener {
+            PlaybackStateHolder.state.value.currentTrack?.let { openChannelFromTrack(it) }
+        }
+        binding.btnSpotifySubscribe.setOnClickListener {
+            PlaybackStateHolder.state.value.currentTrack?.let { t ->
+                toggleSubscription(t.channelUrl, t.channel, t.channelAvatarUrl)
+            }
+        }
         binding.btnPlayerModePip.setOnClickListener {
             app.prefs.backgroundMode = BackgroundMode.PIP
             Toast.makeText(this, "عند الخروج: نافذة عائمة (PiP)", Toast.LENGTH_SHORT).show()
@@ -1272,13 +1748,21 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "عند الخروج: صوت فقط في الخلفية", Toast.LENGTH_SHORT).show()
         }
 
-        // YouTube Watch Screen Transport, Action Pills, & Related Videos Adapter
+        // YouTube Watch Screen Transport, Clickable Channel, Subscribe, Actions, & Related Videos
         binding.btnYtWatchPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnYtWatchPrev.setOnClickListener { mediaController?.seekToPrevious() }
         binding.btnYtWatchNext.setOnClickListener { mediaController?.seekToNext() }
         binding.btnYtWatchFsInline.setOnClickListener { toggleFullscreen() }
         binding.btnYtWatchAudioVinylToggle.setOnClickListener {
             setPlayerViewMode(audioOnly = !isAudioOnlyView)
+        }
+        binding.ytWatchChannelClickable.setOnClickListener {
+            PlaybackStateHolder.state.value.currentTrack?.let { openChannelFromTrack(it) }
+        }
+        binding.btnYtWatchSubscribe.setOnClickListener {
+            PlaybackStateHolder.state.value.currentTrack?.let { t ->
+                toggleSubscription(t.channelUrl, t.channel, t.channelAvatarUrl)
+            }
         }
 
         binding.btnYtActionFavorite.setOnClickListener {
@@ -1300,12 +1784,13 @@ class MainActivity : AppCompatActivity() {
 
         ytRelatedAdapter = VerticalTrackAdapter(
             onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
-            onMoreClick = { track -> showTrackMenuSheet(track) }
+            onMoreClick = { track -> showTrackMenuSheet(track) },
+            onChannelClick = { track -> openChannelFromTrack(track) }
         )
         binding.rvYtRelatedVideos.layoutManager = LinearLayoutManager(this)
         binding.rvYtRelatedVideos.adapter = ytRelatedAdapter
+        binding.rvYtRelatedVideos.setItemViewCacheSize(14)
 
-        // Unified SeekBar Listener (Portrait Spotify, YouTube Watch, & Landscape Fullscreen)
         val seekListener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || seekBar == null) return
@@ -1396,7 +1881,6 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupVideoDoubleTapGesture() {
-        // Ensure seek ripple overlay container stays physical LTR regardless of Arabic RTL
         binding.seekRippleContainer.layoutDirection = View.LAYOUT_DIRECTION_LTR
 
         val gestureDetector = GestureDetector(
@@ -1409,15 +1893,13 @@ class MainActivity : AppCompatActivity() {
                     val width = binding.playerView.width
                     if (width <= 0) return false
                     val tapSide = if (e.x >= width / 2f) SeekSide.RIGHT else SeekSide.LEFT
-                    if (tapSide == currentSide) {
-                        // Rapid consecutive tap on the same side accumulates immediately (+10s -> +20s -> +30s)
+                    return if (tapSide == currentSide) {
                         consumedRapidSeekTap = true
                         performVideoDoubleTapSeek(isForward = tapSide == SeekSide.RIGHT)
-                        return true
+                        true
                     } else {
-                        // Tapped opposite side while ripple visible -> reset previous session cleanly
                         resetDoubleTapSeekOverlays()
-                        return false
+                        false
                     }
                 }
 
@@ -1426,7 +1908,6 @@ class MainActivity : AppCompatActivity() {
                         consumedRapidSeekTap = false
                         return true
                     }
-                    // Single tap cleanly toggles video controls without accidentally seeking
                     if (isFullscreen) {
                         binding.fullscreenControlsBar.isVisible = !binding.fullscreenControlsBar.isVisible
                         if (binding.fullscreenControlsBar.isVisible) {
@@ -1442,7 +1923,6 @@ class MainActivity : AppCompatActivity() {
                     consumedRapidSeekTap = false
                     val width = binding.playerView.width
                     if (width <= 0) return false
-                    // MotionEvent.x is ALWAYS physical screen coordinates (0 = physical left, width = physical right)
                     val isPhysicalRight = e.x >= width / 2f
                     performVideoDoubleTapSeek(isForward = isPhysicalRight)
                     return true
@@ -1470,7 +1950,6 @@ class MainActivity : AppCompatActivity() {
 
         ctrl.seekTo(targetPos)
 
-        // Immediately sync all seekbars & timestamps without waiting for the 500ms tick
         if (SeekBarMath.isValidDuration(duration)) {
             val progress = SeekBarMath.computeProgress(targetPos, duration, SeekBarMath.SEEK_BAR_MAX)
             binding.miniPlayerProgress.max = SeekBarMath.SEEK_BAR_MAX
@@ -1536,7 +2015,6 @@ class MainActivity : AppCompatActivity() {
             .setDuration(140L)
             .start()
 
-        // Snappy directional chevron pulse on every accumulated tap
         iconView.animate().cancel()
         iconView.scaleX = 1.22f
         iconView.scaleY = 1.22f
@@ -1611,6 +2089,19 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 launch {
+                    app.database.subscriptionDao().observeAll().collectLatest { subs ->
+                        subscriptionsList = subs
+                        renderSubscribedChannelsStrip()
+                        updateCurrentTrackSubscribeButtons()
+                        if (isChannelScreenOpen) {
+                            renderActiveChannelSession()
+                        }
+                        if (subs.isNotEmpty() && allSubscriptionFeedTracks.isEmpty()) {
+                            loadSubscriptionsFeed(forceRefresh = false)
+                        }
+                    }
+                }
+                launch {
                     app.database.favoriteDao().observeAll().collectLatest { favs ->
                         favoritesList = favs.map { it.toTrackItem() }
                         binding.includeTabHome.tvHomeFavCount.text =
@@ -1649,15 +2140,14 @@ class MainActivity : AppCompatActivity() {
         binding.miniPlayerContainer.isVisible = track != null
 
         if (track != null) {
-            // Mini-Player
             binding.tvMiniTitle.text = track.title
             binding.tvMiniSubtitle.text = track.channel
             binding.ivMiniThumb.load(track.thumbnailUrl) {
-                crossfade(true)
+                size(120, 120)
+                scale(Scale.FILL)
                 placeholder(R.drawable.bg_thumb_placeholder)
             }
 
-            // Spotify Player
             binding.tvPlayerTitle.text = track.title
             binding.tvPlayerChannel.text = track.channel
             binding.tvPlayerQualityBtn.text = "الجودة: ${state.displayResolution}"
@@ -1667,7 +2157,6 @@ class MainActivity : AppCompatActivity() {
                 "${state.displayResolution} • بث مباشر HD"
             }
 
-            // YouTube Watch Screen
             binding.tvYtWatchTitle.text = track.title
             binding.tvYtWatchChannel.text = track.channel
             val statsParts = listOf(
@@ -1682,7 +2171,8 @@ class MainActivity : AppCompatActivity() {
             if (track.channelAvatarUrl.isNotBlank()) {
                 binding.ivYtWatchAvatar.isVisible = true
                 binding.ivYtWatchAvatar.load(track.channelAvatarUrl) {
-                    crossfade(true)
+                    size(110, 110)
+                    scale(Scale.FILL)
                     listener(onError = { _, _ -> binding.ivYtWatchAvatar.isVisible = false })
                 }
             } else {
@@ -1690,31 +2180,31 @@ class MainActivity : AppCompatActivity() {
                 binding.ivYtWatchAvatar.isVisible = false
             }
 
-            // Related Videos ("فيديوهات مقترحة")
             val related = state.relatedTracks.ifEmpty {
-                (homeFeedTracks + youtubeFeedTracks)
+                (youtubeFeedTracks + homeFeedTracks)
                     .filter { it.videoId != track.videoId }
                     .distinctBy { it.videoId }
                     .take(15)
             }
             ytRelatedAdapter.submitList(related)
 
-            // Spinning Vinyl Artwork
+            // Reuse singleton Coil imageLoader (zero memory leak!)
             if (track.thumbnailUrl != lastLoadedArtworkUrl) {
                 lastLoadedArtworkUrl = track.thumbnailUrl
-                val loader = ImageLoader(this)
                 val req = ImageRequest.Builder(this)
                     .data(track.thumbnailUrl)
+                    .size(280, 280)
                     .allowHardware(false)
                     .target { drawable ->
                         val bmp = (drawable as? BitmapDrawable)?.bitmap
                         binding.citrusVinylView.setCenterArtwork(bmp)
                     }
                     .build()
-                loader.enqueue(req)
+                imageLoader.enqueue(req)
             }
 
             updateCurrentTrackFavoriteIcon()
+            updateCurrentTrackSubscribeButtons()
         }
 
         binding.playerLoadingOverlay.isVisible = state.isLoadingStream
@@ -1731,16 +2221,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateCurrentTrackSubscribeButtons() {
+        val track = PlaybackStateHolder.state.value.currentTrack
+        val subscribed = track != null && isSubscribedTo(track.channelUrl, track.channel)
+        styleSubscribeButton(binding.btnYtWatchSubscribe, subscribed)
+        styleSubscribeButton(binding.btnSpotifySubscribe, subscribed)
+    }
+
     private fun renderBackgroundModeUi(mode: BackgroundMode) {
         val isPip = mode == BackgroundMode.PIP
 
-        // 1. Home Quick Card
         binding.includeTabHome.tvHomeBgModeStatus.text = mode.arabicLabel
         binding.includeTabHome.ivHomeBgModeIcon.setImageResource(
             if (isPip) R.drawable.ic_pip else R.drawable.ic_headphones
         )
 
-        // 2. Settings / الخلفية Tab Cards
         val bg = binding.includeTabBackground
         bg.optionBgPip.setBackgroundResource(
             if (isPip) R.drawable.bg_espresso_card_selected else R.drawable.bg_espresso_card
@@ -1751,7 +2246,6 @@ class MainActivity : AppCompatActivity() {
         bg.ivCheckPip.isVisible = isPip
         bg.ivCheckAudio.isVisible = !isPip
 
-        // 3. Spotify Player 2-Option Switcher
         val onOrange = ContextCompat.getColor(this, R.color.text_on_orange)
         val secondary = ContextCompat.getColor(this, R.color.text_secondary)
         val primaryText = ContextCompat.getColor(this, R.color.text_primary)
@@ -1766,7 +2260,6 @@ class MainActivity : AppCompatActivity() {
             binding.tvPlayerModeAudio.setTextColor(secondary)
             binding.ivPlayerModeAudio.setColorFilter(secondary)
 
-            // YouTube Watch Pills highlight
             binding.btnYtActionPip.setBackgroundResource(R.drawable.bg_pill_orange)
             binding.tvYtActionPip.setTextColor(onOrange)
             binding.ivYtActionPip.setColorFilter(onOrange)
@@ -1783,7 +2276,6 @@ class MainActivity : AppCompatActivity() {
             binding.tvPlayerModePip.setTextColor(secondary)
             binding.ivPlayerModePip.setColorFilter(secondary)
 
-            // YouTube Watch Pills highlight
             binding.btnYtActionBgAudio.setBackgroundResource(R.drawable.bg_pill_orange)
             binding.tvYtActionBgAudio.setTextColor(onOrange)
             binding.ivYtActionBgAudio.setColorFilter(onOrange)
@@ -1816,7 +2308,9 @@ class MainActivity : AppCompatActivity() {
                         channel = track.channel,
                         durationSec = track.durationSec,
                         viewsText = track.viewsText,
-                        thumbnailUrl = track.thumbnailUrl
+                        thumbnailUrl = track.thumbnailUrl,
+                        channelUrl = track.channelUrl,
+                        channelAvatarUrl = track.channelAvatarUrl
                     )
                 )
                 Toast.makeText(this@MainActivity, "تمت الإضافة إلى المفضلة ❤️", Toast.LENGTH_SHORT).show()
@@ -1954,6 +2448,10 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             toggleFavorite(track)
         }
+        sheetBinding.menuActionOpenChannel.setOnClickListener {
+            dialog.dismiss()
+            openChannelFromTrack(track)
+        }
         sheetBinding.menuActionDownload.setOnClickListener {
             dialog.dismiss()
             showDownloadSheet(track)
@@ -1999,7 +2497,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncAllSeekBars(progress: Int, currentText: String, totalText: String) {
-        // Always ensure max = 1000 BEFORE setting progress to prevent clamping to 100%
         if (binding.playerSeekBar.max != SeekBarMath.SEEK_BAR_MAX) {
             binding.playerSeekBar.max = SeekBarMath.SEEK_BAR_MAX
         }
@@ -2055,6 +2552,7 @@ class MainActivity : AppCompatActivity() {
                     when {
                         isFullscreen -> toggleFullscreen()
                         isPlayerExpanded -> collapsePlayerOverlay()
+                        isChannelScreenOpen -> closeChannelScreen()
                         binding.bottomNav.selectedItemId != R.id.nav_home ->
                             binding.bottomNav.selectedItemId = R.id.nav_home
                         else -> moveTaskToBack(true)

@@ -1,8 +1,9 @@
-# Keep NewPipeExtractor, Rhino, Jsoup, Nanojson, Protobuf, and Media3 classes
+# Keep NewPipeExtractor, Rhino, Jsoup, Nanojson, Protobuf, OkHttp, and Media3 classes
 -keep class org.schabi.newpipe.** { *; }
 -keep class org.mozilla.javascript.** { *; }
 -keep class com.grack.nanojson.** { *; }
 -keep class androidx.media3.** { *; }
+-keep class okhttp3.** { *; }
 -keep class com.sonaflow.player.data.db.** { *; }
 -keep class com.sonaflow.player.data.model.** { *; }
 -keep class com.sonaflow.player.download.DownloadWorker { *; }
