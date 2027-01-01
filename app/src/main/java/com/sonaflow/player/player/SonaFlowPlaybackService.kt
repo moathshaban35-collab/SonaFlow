@@ -22,6 +22,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonaflow.player.SonaFlowApp
 import com.sonaflow.player.data.db.HistoryEntity
+import com.sonaflow.player.data.model.LoopMode
 import com.sonaflow.player.data.model.PlaybackSourceMode
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.ResolvedPlaybackStream
@@ -113,6 +114,9 @@ class SonaFlowPlaybackService : MediaSessionService() {
         })
 
         forwardingPlayer = SonaFlowForwardingPlayer(exoPlayer)
+
+        val savedLoopMode = app.prefs.loopMode
+        applyLoopMode(savedLoopMode)
 
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
@@ -212,9 +216,8 @@ class SonaFlowPlaybackService : MediaSessionService() {
                 }
 
                 CMD_TOGGLE_REPEAT -> {
-                    PlaybackStateHolder.updateState {
-                        it.copy(repeatOneEnabled = !it.repeatOneEnabled)
-                    }
+                    val nextMode = PlaybackStateHolder.state.value.loopMode.next()
+                    applyLoopMode(nextMode)
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -222,8 +225,8 @@ class SonaFlowPlaybackService : MediaSessionService() {
     }
 
     /**
-     * ForwardingPlayer ensures Next/Previous from Player UI, Mini-Player, PiP RemoteActions,
-     * Lock-Screen Notification, and Bluetooth headsets all drive our real queue seamlessly.
+     * ForwardingPlayer ensures Next/Previous and RepeatMode from Player UI, Mini-Player,
+     * PiP RemoteActions, Lock-Screen Notification, and Bluetooth headsets all drive our real queue seamlessly.
      */
     private inner class SonaFlowForwardingPlayer(player: Player) : ForwardingPlayer(player) {
         override fun getAvailableCommands(): Player.Commands {
@@ -232,6 +235,7 @@ class SonaFlowPlaybackService : MediaSessionService() {
                 .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                 .add(COMMAND_SEEK_TO_PREVIOUS)
                 .add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(COMMAND_SET_REPEAT_MODE)
                 .build()
         }
 
@@ -241,8 +245,17 @@ class SonaFlowPlaybackService : MediaSessionService() {
                 COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                 COMMAND_SEEK_TO_PREVIOUS,
                 COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> PlaybackStateHolder.state.value.queue.isNotEmpty()
+                COMMAND_SET_REPEAT_MODE -> true
                 else -> super.isCommandAvailable(command)
             }
+        }
+
+        override fun getRepeatMode(): Int {
+            return PlaybackStateHolder.state.value.loopMode.playerRepeatMode
+        }
+
+        override fun setRepeatMode(repeatMode: Int) {
+            applyLoopMode(LoopMode.fromPlayerRepeatMode(repeatMode))
         }
 
         override fun hasNextMediaItem(): Boolean {
@@ -270,15 +283,49 @@ class SonaFlowPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun applyLoopMode(mode: LoopMode) {
+        app.prefs.loopMode = mode
+        PlaybackStateHolder.updateState {
+            it.copy(loopMode = mode)
+        }
+        exoPlayer.repeatMode = if (mode == LoopMode.ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+    }
+
     private fun handleTrackEnded() {
         val state = PlaybackStateHolder.state.value
-        if (state.repeatOneEnabled) {
-            exoPlayer.seekTo(0L)
-            exoPlayer.play()
-            return
-        }
-        if (state.queue.size > 1) {
-            skipToNextTrack()
+        when (state.loopMode) {
+            LoopMode.ONE -> {
+                exoPlayer.seekTo(0L)
+                exoPlayer.play()
+            }
+            LoopMode.ALL -> {
+                if (state.queue.size > 1) {
+                    skipToNextTrack()
+                } else {
+                    exoPlayer.seekTo(0L)
+                    exoPlayer.play()
+                }
+            }
+            LoopMode.OFF -> {
+                if (state.shuffleEnabled && state.queue.size > 1) {
+                    skipToNextTrack()
+                } else if (state.currentIndex >= 0 && state.currentIndex + 1 < state.queue.size) {
+                    val nextIndex = state.currentIndex + 1
+                    val nextTrack = state.queue[nextIndex]
+                    PlaybackStateHolder.updateState {
+                        it.copy(
+                            currentTrack = nextTrack,
+                            currentIndex = nextIndex,
+                            errorMessage = null
+                        )
+                    }
+                    loadTrackInternal(nextTrack, state.activeQuality, startPositionMs = 0L, autoPlay = true)
+                }
+            }
         }
     }
 
@@ -515,6 +562,11 @@ class SonaFlowPlaybackService : MediaSessionService() {
             .setMediaMetadata(metadata)
             .build()
 
+        exoPlayer.repeatMode = if (PlaybackStateHolder.state.value.loopMode == LoopMode.ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
         exoPlayer.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
         exoPlayer.prepare()
         if (autoPlay) {

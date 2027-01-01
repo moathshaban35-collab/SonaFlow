@@ -619,16 +619,138 @@
                                 android:textSize="13sp" />
 
                             <ImageView
+                                android:id="@+id/btnFsRepeat"
+                                android:layout_width="36dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="8dp"
+                                android:clickable="true"
+                                android:contentDescription="@string/loop_off"
+                                android:focusable="true"
+                                android:padding="6dp"
+                                android:src="@drawable/ic_repeat"
+                                app:tint="@color/white" />
+
+                            <LinearLayout
+                                android:id="@+id/btnFsQuality"
+                                android:layout_width="wrap_content"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="10dp">
+
+                                <ImageView
+                                    android:layout_width="15dp"
+                                    android:layout_height="15dp"
+                                    android:contentDescription="@null"
+                                    android:src="@drawable/ic_quality"
+                                    app:tint="@color/citrus_orange" />
+
+                                <TextView
+                                    android:id="@+id/tvFsQuality"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="5dp"
+                                    android:text="تلقائي"
+                                    android:textColor="@color/white"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <ImageView
                                 android:id="@+id/btnFsExit"
                                 android:layout_width="38dp"
                                 android:layout_height="38dp"
-                                android:layout_marginStart="10dp"
+                                android:layout_marginStart="6dp"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:padding="6dp"
                                 android:src="@drawable/ic_fullscreen_exit"
                                 app:tint="@color/white" />
                         </LinearLayout>
+
+                        <!-- Compact Landscape Quality Picker Overlay (Stays Inside Fullscreen) -->
+                        <FrameLayout
+                            android:id="@+id/fullscreenQualityOverlay"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="#99000000"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:visibility="gone">
+
+                            <LinearLayout
+                                android:id="@+id/fullscreenQualityPanel"
+                                android:layout_width="280dp"
+                                android:layout_height="match_parent"
+                                android:layout_gravity="end"
+                                android:layout_margin="12dp"
+                                android:background="@drawable/bg_espresso_card"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:layoutDirection="rtl"
+                                android:orientation="vertical"
+                                android:padding="14dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <ImageView
+                                        android:layout_width="18dp"
+                                        android:layout_height="18dp"
+                                        android:contentDescription="@null"
+                                        android:src="@drawable/ic_quality"
+                                        app:tint="@color/citrus_orange" />
+
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="8dp"
+                                        android:layout_weight="1"
+                                        android:text="@string/fs_quality_title"
+                                        android:textColor="@color/text_primary"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <ImageView
+                                        android:id="@+id/btnCloseFsQuality"
+                                        android:layout_width="30dp"
+                                        android:layout_height="30dp"
+                                        android:background="@drawable/bg_circle_espresso"
+                                        android:clickable="true"
+                                        android:contentDescription="إغلاق"
+                                        android:focusable="true"
+                                        android:padding="6dp"
+                                        android:src="@drawable/ic_close"
+                                        app:tint="@color/text_secondary" />
+                                </LinearLayout>
+
+                                <View
+                                    android:layout_width="match_parent"
+                                    android:layout_height="1dp"
+                                    android:layout_marginVertical="8dp"
+                                    android:background="@color/surface_stroke" />
+
+                                <ScrollView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="0dp"
+                                    android:layout_weight="1"
+                                    android:scrollbars="none">
+
+                                    <LinearLayout
+                                        android:id="@+id/fsQualityOptionsList"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:orientation="vertical" />
+                                </ScrollView>
+                            </LinearLayout>
+                        </FrameLayout>
 
                         <!-- Stream Loading Overlay -->
                         <LinearLayout
@@ -979,6 +1101,63 @@
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
+                </LinearLayout>
+
+                <!-- Comments Preview Bar (Spotify Player UI) -->
+                <LinearLayout
+                    android:id="@+id/btnSpotifyComments"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_espresso_card"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="11dp">
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_comment"
+                        app:tint="@color/citrus_orange" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/comments_title"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvSpotifyCommentsCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:textColor="@color/citrus_orange"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/tvSpotifyCommentsPreview"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:maxWidth="160dp"
+                        android:text="@string/comments_tap_to_read"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp" />
                 </LinearLayout>
 
                 <!-- Explicit 2-Option Background Mode Switcher right inside the Player -->
@@ -1388,6 +1567,38 @@
                                     android:textStyle="bold" />
                             </LinearLayout>
 
+                            <!-- تكرار (Loop / Repeat) -->
+                            <LinearLayout
+                                android:id="@+id/btnYtActionRepeat"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="8dp"
+                                android:background="@drawable/bg_pill_dark"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:id="@+id/ivYtActionRepeat"
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:contentDescription="@null"
+                                    android:src="@drawable/ic_repeat"
+                                    app:tint="@color/text_secondary" />
+
+                                <TextView
+                                    android:id="@+id/tvYtActionRepeat"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:text="تكرار"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
                             <!-- نافذة صغيرة PiP -->
                             <LinearLayout
                                 android:id="@+id/btnYtActionPip"
@@ -1479,6 +1690,78 @@
                             </LinearLayout>
                         </LinearLayout>
                     </HorizontalScrollView>
+
+                    <!-- YouTube-Style Comments Preview Card -->
+                    <LinearLayout
+                        android:id="@+id/cardYtComments"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="16dp"
+                        android:layout_marginTop="14dp"
+                        android:background="@drawable/bg_espresso_card"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:contentDescription="@null"
+                                android:src="@drawable/ic_comment"
+                                app:tint="@color/citrus_orange" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="@string/comments_title"
+                                android:textColor="@color/text_primary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvYtCommentsCount"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:textColor="@color/citrus_orange"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
+
+                            <View
+                                android:layout_width="0dp"
+                                android:layout_height="1dp"
+                                android:layout_weight="1" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="عرض الكل ▾"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvYtCommentsPreview"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="@string/comments_tap_to_read"
+                            android:textColor="@color/text_secondary"
+                            android:textDirection="anyRtl"
+                            android:textSize="12.5sp" />
+                    </LinearLayout>
 
                     <!-- Divider -->
                     <View

@@ -51,6 +51,31 @@ enum class SeekStepOption(
     }
 }
 
+/**
+ * 3-state Loop / Repeat mode mapped 1:1 to Media3 Player.REPEAT_MODE_*:
+ * 0 = REPEAT_MODE_OFF, 1 = REPEAT_MODE_ONE, 2 = REPEAT_MODE_ALL.
+ */
+enum class LoopMode(
+    val playerRepeatMode: Int,
+    val arabicLabel: String,
+    val shortLabel: String
+) {
+    OFF(0, "إيقاف التكرار", "تكرار"),
+    ONE(1, "تكرار هذا المقطع", "تكرار 1"),
+    ALL(2, "تكرار القائمة", "تكرار الكل");
+
+    fun next(): LoopMode = when (this) {
+        OFF -> ONE
+        ONE -> ALL
+        ALL -> OFF
+    }
+
+    companion object {
+        fun fromPlayerRepeatMode(mode: Int): LoopMode =
+            entries.firstOrNull { it.playerRepeatMode == mode } ?: OFF
+    }
+}
+
 enum class BackgroundMode(val prefValue: String, val arabicLabel: String) {
     PIP("PIP", "نافذة عائمة (PiP)"),
     AUDIO("AUDIO", "صوت في الخلفية");
@@ -126,6 +151,44 @@ data class ChannelProfile(
     val subscriberCount: Long,
     val description: String,
     val isVerified: Boolean = false
+)
+
+data class CommentReplyItem(
+    val id: String,
+    val authorName: String,
+    val authorAvatarUrl: String,
+    val authorChannelUrl: String,
+    val text: String,
+    val relativeTime: String,
+    val likeCountText: String,
+    val isChannelOwner: Boolean = false,
+    val isHeartedByUploader: Boolean = false
+)
+
+data class VideoCommentItem(
+    val id: String,
+    val authorName: String,
+    val authorAvatarUrl: String,
+    val authorChannelUrl: String,
+    val text: String,
+    val relativeTime: String,
+    val likeCountText: String,
+    val isPinned: Boolean = false,
+    val isChannelOwner: Boolean = false,
+    val isHeartedByUploader: Boolean = false,
+    val replyCount: Int = 0,
+    val hasRepliesPage: Boolean = false,
+    val replies: List<CommentReplyItem> = emptyList(),
+    val repliesExpanded: Boolean = false,
+    val isLoadingReplies: Boolean = false
+)
+
+data class CommentsPageResult(
+    val videoId: String,
+    val totalCount: Int,
+    val isDisabled: Boolean,
+    val comments: List<VideoCommentItem>,
+    val hasNextPage: Boolean
 )
 
 data class VideoStreamOption(
@@ -504,6 +567,15 @@ object FormatUtils {
             count >= 1_000_000L -> String.format(Locale.US, "%.2f مليون مشترك", count / 1_000_000.0)
             count >= 1_000L -> String.format(Locale.US, "%.1f ألف مشترك", count / 1_000.0)
             else -> "$count مشترك"
+        }
+    }
+
+    fun formatCompactCount(count: Int): String {
+        if (count <= 0) return ""
+        return when {
+            count >= 1_000_000 -> String.format(Locale.US, "%.1fM", count / 1_000_000.0)
+            count >= 1_000 -> String.format(Locale.US, "%.1fK", count / 1_000.0)
+            else -> count.toString()
         }
     }
 

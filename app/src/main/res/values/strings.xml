@@ -106,4 +106,24 @@
     <string name="channel_videos_header">فيديوهات القناة</string>
     <string name="action_go_to_channel">الانتقال إلى القناة</string>
     <string name="channel_loading">جاري تحميل القناة...</string>
+
+    <!-- v2.1.0: Loop / Repeat, Comments & Fullscreen Quality -->
+    <string name="loop_off">إيقاف التكرار</string>
+    <string name="loop_one">تكرار هذا المقطع</string>
+    <string name="loop_all">تكرار القائمة</string>
+    <string name="comments_title">التعليقات</string>
+    <string name="comments_loading">جاري تحميل التعليقات...</string>
+    <string name="comments_empty_title">لا توجد تعليقات بعد</string>
+    <string name="comments_empty_sub">كن أول من يتفاعل عند فتح الفيديو على يوتيوب</string>
+    <string name="comments_disabled_title">التعليقات معطّلة لهذا الفيديو</string>
+    <string name="comments_disabled_sub">قام صاحب القناة بإيقاف التعليقات على هذا المقطع</string>
+    <string name="comments_offline_title">التعليقات غير متاحة للملفات الأوفلاين</string>
+    <string name="comments_offline_sub">تتطلب قراءة التعليقات اتصالاً بالإنترنت وفيديو من يوتيوب</string>
+    <string name="comments_error_title">تعذر تحميل التعليقات</string>
+    <string name="comments_retry">إعادة المحاولة</string>
+    <string name="comments_view_replies">عرض الردود</string>
+    <string name="comments_hide_replies">إخفاء الردود</string>
+    <string name="comments_pinned_badge">📌 مثبّت</string>
+    <string name="comments_tap_to_read">اضغط لعرض التعليقات والردود</string>
+    <string name="fs_quality_title">جودة الفيديو</string>
 </resources>

@@ -1,6 +1,7 @@
 package com.sonaflow.player.player
 
 import com.sonaflow.player.data.model.ExtractedMedia
+import com.sonaflow.player.data.model.LoopMode
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.ResolvedPlaybackStream
 import com.sonaflow.player.data.model.TrackItem
@@ -19,7 +20,7 @@ data class ActivePlaybackUiState(
     val loadingMessage: String? = null,
     val errorMessage: String? = null,
     val shuffleEnabled: Boolean = false,
-    val repeatOneEnabled: Boolean = false,
+    val loopMode: LoopMode = LoopMode.OFF,
     val extractedMedia: ExtractedMedia? = null,
     val relatedTracks: List<TrackItem> = emptyList()
 )

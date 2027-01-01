@@ -8,6 +8,7 @@ import com.sonaflow.player.data.model.AudioStreamOption
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.ExtractedMedia
 import com.sonaflow.player.data.model.FormatUtils
+import com.sonaflow.player.data.model.LoopMode
 import com.sonaflow.player.data.model.PlaybackSourceMode
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.SeekBarMath
@@ -16,6 +17,7 @@ import com.sonaflow.player.data.model.TrackItem
 import com.sonaflow.player.data.model.UiMode
 import com.sonaflow.player.data.model.VideoStreamOption
 import com.sonaflow.player.data.model.YouTubeCategory
+import com.sonaflow.player.extractor.CommentTextCleaner
 import com.sonaflow.player.extractor.YouTubeRepository
 import com.sonaflow.player.recommendation.RecommendationScorer
 import org.junit.Assert.assertEquals
@@ -211,5 +213,37 @@ class StreamSelectionAndUrlTest {
         )))
         assertEquals("2.50 مليون مشترك", FormatUtils.formatSubscribers(2_500_000L))
         assertEquals("45.0 ألف مشترك", FormatUtils.formatSubscribers(45_000L))
+    }
+
+    @Test
+    fun loopMode_cyclesThreeStatesAndMapsMedia3RepeatModes() {
+        assertEquals(LoopMode.ONE, LoopMode.OFF.next())
+        assertEquals(LoopMode.ALL, LoopMode.ONE.next())
+        assertEquals(LoopMode.OFF, LoopMode.ALL.next())
+
+        assertEquals(LoopMode.OFF, LoopMode.fromPlayerRepeatMode(0))
+        assertEquals(LoopMode.ONE, LoopMode.fromPlayerRepeatMode(1))
+        assertEquals(LoopMode.ALL, LoopMode.fromPlayerRepeatMode(2))
+        assertEquals(LoopMode.OFF, LoopMode.fromPlayerRepeatMode(99))
+    }
+
+    @Test
+    fun commentTextCleaner_decodesHtmlPreservesLineBreaksAndStripsTags() {
+        val rawHtml = "أهلاً بكم &amp; شكراً!<br>أفضل مقطع عند <a href=\"https://youtu.be/abc?t=80\">01:20</a><br/>Rock &quot;n&quot; Roll &#39;26"
+        val cleaned = CommentTextCleaner.clean(rawHtml, isHtml = true)
+        assertEquals("أهلاً بكم & شكراً!\nأفضل مقطع عند 01:20\nRock \"n\" Roll '26", cleaned)
+
+        assertEquals("Plain text <br> untouched", CommentTextCleaner.clean("  Plain text <br> untouched  ", isHtml = false))
+        assertEquals("", CommentTextCleaner.clean("   ", isHtml = true))
+        assertEquals("", CommentTextCleaner.clean(null, isHtml = true))
+    }
+
+    @Test
+    fun formatCompactCount_formatsLikesAndCommentsCleanly() {
+        assertEquals("", FormatUtils.formatCompactCount(0))
+        assertEquals("", FormatUtils.formatCompactCount(-5))
+        assertEquals("42", FormatUtils.formatCompactCount(42))
+        assertEquals("1.5K", FormatUtils.formatCompactCount(1_500))
+        assertEquals("2.3M", FormatUtils.formatCompactCount(2_300_000))
     }
 }

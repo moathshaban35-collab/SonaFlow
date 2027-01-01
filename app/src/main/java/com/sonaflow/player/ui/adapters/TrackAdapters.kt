@@ -16,7 +16,10 @@ import com.sonaflow.player.data.db.SubscriptionEntity
 import com.sonaflow.player.data.model.ChannelProfile
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.TrackItem
+import com.sonaflow.player.data.model.VideoCommentItem
 import com.sonaflow.player.databinding.ItemChannelHeaderBinding
+import com.sonaflow.player.databinding.ItemCommentBinding
+import com.sonaflow.player.databinding.ItemCommentReplyBinding
 import com.sonaflow.player.databinding.ItemDownloadBinding
 import com.sonaflow.player.databinding.ItemLoadingFooterBinding
 import com.sonaflow.player.databinding.ItemSubscribedChannelAvatarBinding
@@ -570,5 +573,186 @@ class ChannelVideosAdapter(
         private const val VIEW_HEADER = 0
         private const val VIEW_VIDEO = 1
         private const val VIEW_FOOTER = 2
+    }
+}
+
+sealed class CommentListRow {
+    data class Comment(val item: VideoCommentItem) : CommentListRow()
+    data object LoadingFooter : CommentListRow()
+}
+
+class CommentsAdapter(
+    private val onToggleReplies: (VideoCommentItem) -> Unit,
+    private val onAuthorClick: (channelUrl: String, channelName: String) -> Unit
+) : ListAdapter<CommentListRow, RecyclerView.ViewHolder>(
+    object : DiffUtil.ItemCallback<CommentListRow>() {
+        override fun areItemsTheSame(oldItem: CommentListRow, newItem: CommentListRow): Boolean {
+            return when {
+                oldItem is CommentListRow.Comment && newItem is CommentListRow.Comment ->
+                    oldItem.item.id == newItem.item.id
+                oldItem is CommentListRow.LoadingFooter && newItem is CommentListRow.LoadingFooter -> true
+                else -> false
+            }
+        }
+
+        override fun areContentsTheSame(oldItem: CommentListRow, newItem: CommentListRow): Boolean =
+            oldItem == newItem
+    }
+) {
+    private inner class CommentVH(val binding: ItemCommentBinding) : RecyclerView.ViewHolder(binding.root)
+    private inner class FooterVH(binding: ItemLoadingFooterBinding) : RecyclerView.ViewHolder(binding.root)
+
+    override fun getItemViewType(position: Int): Int = when (getItem(position)) {
+        is CommentListRow.Comment -> VIEW_COMMENT
+        CommentListRow.LoadingFooter -> VIEW_FOOTER
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val inflater = LayoutInflater.from(parent.context)
+        return when (viewType) {
+            VIEW_COMMENT -> CommentVH(ItemCommentBinding.inflate(inflater, parent, false))
+            else -> FooterVH(ItemLoadingFooterBinding.inflate(inflater, parent, false))
+        }
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        when (val row = getItem(position)) {
+            is CommentListRow.Comment -> bindComment(holder as CommentVH, row.item)
+            CommentListRow.LoadingFooter -> Unit
+        }
+    }
+
+    private fun bindComment(holder: CommentVH, item: VideoCommentItem) {
+        val ctx = holder.itemView.context
+        val density = ctx.resources.displayMetrics.density
+        with(holder.binding) {
+            tvCommentPinned.isVisible = item.isPinned
+
+            tvCommentAuthor.text = item.authorName
+            if (item.isChannelOwner) {
+                tvCommentAuthor.setBackgroundResource(R.drawable.bg_pill_orange)
+                tvCommentAuthor.setTextColor(ContextCompat.getColor(ctx, R.color.text_on_orange))
+                tvCommentAuthor.setPadding(
+                    (8 * density).toInt(),
+                    (2 * density).toInt(),
+                    (8 * density).toInt(),
+                    (2 * density).toInt()
+                )
+            } else {
+                tvCommentAuthor.background = null
+                tvCommentAuthor.setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+                tvCommentAuthor.setPadding(0, 0, 0, 0)
+            }
+
+            tvCommentTime.text = item.relativeTime
+            tvCommentTime.isVisible = item.relativeTime.isNotBlank()
+
+            tvCommentText.text = item.text
+
+            tvCommentLikes.text = item.likeCountText.ifBlank { "0" }
+            tvCommentHearted.isVisible = item.isHeartedByUploader
+
+            val initial = item.authorName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+            tvCommentAuthorInitial.text = initial
+            if (item.authorAvatarUrl.isNotBlank()) {
+                ivCommentAuthorAvatar.isVisible = true
+                ivCommentAuthorAvatar.load(item.authorAvatarUrl) {
+                    size(96, 96)
+                    scale(Scale.FILL)
+                    listener(onError = { _, _ -> ivCommentAuthorAvatar.isVisible = false })
+                }
+            } else {
+                ivCommentAuthorAvatar.setImageDrawable(null)
+                ivCommentAuthorAvatar.isVisible = false
+            }
+
+            val openAuthor = {
+                if (item.authorChannelUrl.isNotBlank() || item.authorName.isNotBlank()) {
+                    onAuthorClick(item.authorChannelUrl, item.authorName)
+                }
+            }
+            commentAvatarCard.setOnClickListener { openAuthor() }
+            tvCommentAuthor.setOnClickListener { openAuthor() }
+
+            val canExpandReplies = item.hasRepliesPage || item.replyCount > 0 || item.replies.isNotEmpty()
+            btnToggleReplies.isVisible = canExpandReplies
+            pbRepliesLoading.isVisible = item.isLoadingReplies
+            if (canExpandReplies) {
+                tvToggleReplies.text = if (item.repliesExpanded) {
+                    "${ctx.getString(R.string.comments_hide_replies)} ▴"
+                } else {
+                    val count = item.replyCount.takeIf { it > 0 } ?: item.replies.size
+                    val countText = FormatUtils.formatCompactCount(count)
+                    if (countText.isNotBlank()) {
+                        "${ctx.getString(R.string.comments_view_replies)} ($countText) ▾"
+                    } else {
+                        "${ctx.getString(R.string.comments_view_replies)} ▾"
+                    }
+                }
+                btnToggleReplies.setOnClickListener { onToggleReplies(item) }
+            }
+
+            if (item.repliesExpanded && item.replies.isNotEmpty()) {
+                repliesContainer.isVisible = true
+                repliesContainer.removeAllViews()
+                val inflater = LayoutInflater.from(ctx)
+                item.replies.forEach { reply ->
+                    val rb = ItemCommentReplyBinding.inflate(inflater, repliesContainer, false)
+                    rb.tvReplyAuthor.text = reply.authorName
+                    if (reply.isChannelOwner) {
+                        rb.tvReplyAuthor.setBackgroundResource(R.drawable.bg_pill_orange)
+                        rb.tvReplyAuthor.setTextColor(ContextCompat.getColor(ctx, R.color.text_on_orange))
+                        rb.tvReplyAuthor.setPadding(
+                            (6 * density).toInt(),
+                            (1 * density).toInt(),
+                            (6 * density).toInt(),
+                            (1 * density).toInt()
+                        )
+                    } else {
+                        rb.tvReplyAuthor.background = null
+                        rb.tvReplyAuthor.setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+                        rb.tvReplyAuthor.setPadding(0, 0, 0, 0)
+                    }
+                    rb.tvReplyTime.text = reply.relativeTime
+                    rb.tvReplyTime.isVisible = reply.relativeTime.isNotBlank()
+                    rb.tvReplyText.text = reply.text
+                    rb.tvReplyLikes.text = reply.likeCountText.ifBlank { "0" }
+                    rb.tvReplyHearted.isVisible = reply.isHeartedByUploader
+
+                    val rInitial = reply.authorName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                    rb.tvReplyAuthorInitial.text = rInitial
+                    if (reply.authorAvatarUrl.isNotBlank()) {
+                        rb.ivReplyAuthorAvatar.isVisible = true
+                        rb.ivReplyAuthorAvatar.load(reply.authorAvatarUrl) {
+                            size(72, 72)
+                            scale(Scale.FILL)
+                            listener(onError = { _, _ -> rb.ivReplyAuthorAvatar.isVisible = false })
+                        }
+                    } else {
+                        rb.ivReplyAuthorAvatar.setImageDrawable(null)
+                        rb.ivReplyAuthorAvatar.isVisible = false
+                    }
+
+                    val openReplyAuthor = {
+                        if (reply.authorChannelUrl.isNotBlank() || reply.authorName.isNotBlank()) {
+                            onAuthorClick(reply.authorChannelUrl, reply.authorName)
+                        }
+                    }
+                    rb.replyAvatarCard.setOnClickListener { openReplyAuthor() }
+                    rb.tvReplyAuthor.setOnClickListener { openReplyAuthor() }
+                    repliesContainer.addView(rb.root)
+                }
+            } else {
+                repliesContainer.isVisible = false
+                if (repliesContainer.childCount > 0) {
+                    repliesContainer.removeAllViews()
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val VIEW_COMMENT = 0
+        private const val VIEW_FOOTER = 1
     }
 }

@@ -3,9 +3,12 @@ package com.sonaflow.player.extractor
 import com.sonaflow.player.data.db.SubscriptionEntity
 import com.sonaflow.player.data.model.AudioStreamOption
 import com.sonaflow.player.data.model.ChannelProfile
+import com.sonaflow.player.data.model.CommentReplyItem
+import com.sonaflow.player.data.model.CommentsPageResult
 import com.sonaflow.player.data.model.ExtractedMedia
 import com.sonaflow.player.data.model.FormatUtils
 import com.sonaflow.player.data.model.TrackItem
+import com.sonaflow.player.data.model.VideoCommentItem
 import com.sonaflow.player.data.model.VideoStreamOption
 import com.sonaflow.player.data.model.YouTubeCategory
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +29,8 @@ import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.comments.CommentsInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.feed.FeedInfo
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
@@ -34,6 +39,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -65,8 +71,20 @@ class YouTubeRepository {
         val cachedAtMs: Long
     )
 
+    private data class CommentsCacheEntry(
+        val info: CommentsInfo,
+        val videoId: String,
+        val totalCount: Int,
+        val isDisabled: Boolean,
+        val comments: List<VideoCommentItem>,
+        val nextPage: Page?,
+        val replyPages: Map<String, Page>,
+        val cachedAtMs: Long
+    )
+
     private val streamCache = ConcurrentHashMap<String, CacheEntry>()
     private val channelCache = ConcurrentHashMap<String, ChannelCacheEntry>()
+    private val commentsCache = ConcurrentHashMap<String, CommentsCacheEntry>()
     private val categoryFeedCache = ConcurrentHashMap<YouTubeCategory, Pair<List<TrackItem>, Long>>()
     private val networkSemaphore = Semaphore(4)
 
@@ -594,6 +612,236 @@ class YouTubeRepository {
         return best.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
     }
 
+    // ==================== YOUTUBE COMMENTS & REPLIES ====================
+
+    fun getCachedComments(videoId: String): CommentsPageResult? {
+        val entry = commentsCache[videoId] ?: return null
+        if ((System.currentTimeMillis() - entry.cachedAtMs) >= COMMENTS_CACHE_TTL_MS) {
+            commentsCache.remove(videoId)
+            return null
+        }
+        return CommentsPageResult(
+            videoId = entry.videoId,
+            totalCount = entry.totalCount,
+            isDisabled = entry.isDisabled,
+            comments = entry.comments,
+            hasNextPage = Page.isValid(entry.nextPage)
+        )
+    }
+
+    suspend fun loadComments(
+        videoId: String,
+        forceRefresh: Boolean = false
+    ): CommentsPageResult = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        if (!forceRefresh) {
+            getCachedComments(videoId)?.let { return@withContext it }
+        }
+
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val info = CommentsInfo.getInfo(ServiceList.YouTube, watchUrl)
+        val now = System.currentTimeMillis()
+
+        if (info.isCommentsDisabled) {
+            val disabledEntry = CommentsCacheEntry(
+                info = info,
+                videoId = videoId,
+                totalCount = 0,
+                isDisabled = true,
+                comments = emptyList(),
+                nextPage = null,
+                replyPages = emptyMap(),
+                cachedAtMs = now
+            )
+            cacheCommentsEntry(videoId, disabledEntry)
+            return@withContext CommentsPageResult(
+                videoId = videoId,
+                totalCount = 0,
+                isDisabled = true,
+                comments = emptyList(),
+                hasNextPage = false
+            )
+        }
+
+        val replyPages = mutableMapOf<String, Page>()
+        val items = info.relatedItems.orEmpty()
+            .mapIndexedNotNull { idx, raw -> raw.toVideoCommentItem(idx, replyPages) }
+            .distinctBy { it.id }
+
+        val totalCount = info.commentsCount.takeIf { it > 0 } ?: items.size
+        val nextPage = if (info.hasNextPage() && Page.isValid(info.nextPage)) info.nextPage else null
+
+        val entry = CommentsCacheEntry(
+            info = info,
+            videoId = videoId,
+            totalCount = totalCount,
+            isDisabled = false,
+            comments = items,
+            nextPage = nextPage,
+            replyPages = replyPages,
+            cachedAtMs = now
+        )
+        cacheCommentsEntry(videoId, entry)
+
+        CommentsPageResult(
+            videoId = videoId,
+            totalCount = totalCount,
+            isDisabled = false,
+            comments = items,
+            hasNextPage = Page.isValid(nextPage)
+        )
+    }
+
+    suspend fun loadMoreComments(videoId: String): CommentsPageResult = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val cached = commentsCache[videoId]
+            ?: return@withContext loadComments(videoId, forceRefresh = false)
+        val page = cached.nextPage
+        if (!Page.isValid(page)) {
+            return@withContext CommentsPageResult(
+                videoId = cached.videoId,
+                totalCount = cached.totalCount,
+                isDisabled = cached.isDisabled,
+                comments = cached.comments,
+                hasNextPage = false
+            )
+        }
+
+        val more = CommentsInfo.getMoreItems(ServiceList.YouTube, cached.info, page)
+        val updatedReplyPages = cached.replyPages.toMutableMap()
+        val newItems = more.items.orEmpty()
+            .mapIndexedNotNull { idx, raw ->
+                raw.toVideoCommentItem(cached.comments.size + idx, updatedReplyPages)
+            }
+
+        val existingById = cached.comments.associateBy { it.id }
+        val merged = (cached.comments + newItems.filter { !existingById.containsKey(it.id) })
+        val nextPage = if (more.hasNextPage() && Page.isValid(more.nextPage)) more.nextPage else null
+
+        val updated = cached.copy(
+            comments = merged,
+            nextPage = nextPage,
+            replyPages = updatedReplyPages,
+            cachedAtMs = System.currentTimeMillis()
+        )
+        cacheCommentsEntry(videoId, updated)
+
+        CommentsPageResult(
+            videoId = updated.videoId,
+            totalCount = updated.totalCount.coerceAtLeast(merged.size),
+            isDisabled = false,
+            comments = merged,
+            hasNextPage = Page.isValid(nextPage)
+        )
+    }
+
+    suspend fun loadCommentReplies(
+        videoId: String,
+        commentId: String
+    ): List<CommentReplyItem> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val cached = commentsCache[videoId] ?: return@withContext emptyList()
+        val existing = cached.comments.firstOrNull { it.id == commentId }
+        if (existing != null && existing.replies.isNotEmpty()) {
+            return@withContext existing.replies
+        }
+
+        val replyPage = cached.replyPages[commentId] ?: return@withContext emptyList()
+        if (!Page.isValid(replyPage)) return@withContext emptyList()
+
+        val repliesPage = CommentsInfo.getMoreItems(ServiceList.YouTube, cached.info, replyPage)
+        val mappedReplies = repliesPage.items.orEmpty()
+            .mapIndexedNotNull { idx, raw -> raw.toCommentReplyItem(commentId, idx) }
+
+        if (mappedReplies.isNotEmpty()) {
+            val updatedComments = cached.comments.map { item ->
+                if (item.id == commentId) {
+                    item.copy(replies = mappedReplies)
+                } else {
+                    item
+                }
+            }
+            cacheCommentsEntry(videoId, cached.copy(comments = updatedComments))
+        }
+
+        mappedReplies
+    }
+
+    private fun cacheCommentsEntry(videoId: String, entry: CommentsCacheEntry) {
+        if (commentsCache.size >= 20 && !commentsCache.containsKey(videoId)) {
+            val oldestKey = commentsCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+            if (oldestKey != null) commentsCache.remove(oldestKey)
+        }
+        commentsCache[videoId] = entry
+    }
+
+    private fun CommentsInfoItem.toVideoCommentItem(
+        fallbackIndex: Int,
+        replyPagesOut: MutableMap<String, Page>
+    ): VideoCommentItem? {
+        val desc = commentText
+        val cleanedText = CommentTextCleaner.clean(
+            raw = desc?.content,
+            isHtml = desc?.type != Description.PLAIN_TEXT
+        )
+        if (cleanedText.isBlank()) return null
+
+        val id = commentId.orEmpty().ifBlank { "comment_${fallbackIndex}_${uploaderName.hashCode()}" }
+        val repliesPage = replies
+        val hasRepliesPage = Page.isValid(repliesPage)
+        if (hasRepliesPage && repliesPage != null) {
+            replyPagesOut[id] = repliesPage
+        }
+
+        val likesText = textualLikeCount.orEmpty().trim().ifBlank {
+            if (likeCount > 0) FormatUtils.formatCompactCount(likeCount) else ""
+        }
+
+        return VideoCommentItem(
+            id = id,
+            authorName = uploaderName.orEmpty().trim().ifBlank { "مستخدم يوتيوب" },
+            authorAvatarUrl = pickBestImage(uploaderAvatars),
+            authorChannelUrl = uploaderUrl.orEmpty(),
+            text = cleanedText,
+            relativeTime = textualUploadDate.orEmpty().trim(),
+            likeCountText = likesText,
+            isPinned = isPinned,
+            isChannelOwner = isChannelOwner,
+            isHeartedByUploader = isHeartedByUploader,
+            replyCount = replyCount.coerceAtLeast(0),
+            hasRepliesPage = hasRepliesPage
+        )
+    }
+
+    private fun CommentsInfoItem.toCommentReplyItem(
+        parentId: String,
+        fallbackIndex: Int
+    ): CommentReplyItem? {
+        val desc = commentText
+        val cleanedText = CommentTextCleaner.clean(
+            raw = desc?.content,
+            isHtml = desc?.type != Description.PLAIN_TEXT
+        )
+        if (cleanedText.isBlank()) return null
+
+        val id = commentId.orEmpty().ifBlank { "${parentId}_reply_$fallbackIndex" }
+        val likesText = textualLikeCount.orEmpty().trim().ifBlank {
+            if (likeCount > 0) FormatUtils.formatCompactCount(likeCount) else ""
+        }
+
+        return CommentReplyItem(
+            id = id,
+            authorName = uploaderName.orEmpty().trim().ifBlank { "مستخدم يوتيوب" },
+            authorAvatarUrl = pickBestImage(uploaderAvatars),
+            authorChannelUrl = uploaderUrl.orEmpty(),
+            text = cleanedText,
+            relativeTime = textualUploadDate.orEmpty().trim(),
+            likeCountText = likesText,
+            isChannelOwner = isChannelOwner,
+            isHeartedByUploader = isHeartedByUploader
+        )
+    }
+
     private fun parseHeightFromResolution(res: String?): Int {
         if (res.isNullOrBlank()) return 0
         return Regex("""(\d{3,4})p""").find(res)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -602,6 +850,7 @@ class YouTubeRepository {
     companion object {
         private const val STREAM_CACHE_TTL_MS = 15 * 60 * 1000L
         private const val FEED_CACHE_TTL_MS = 20 * 60 * 1000L
+        private const val COMMENTS_CACHE_TTL_MS = 5 * 60 * 1000L
 
         private val YT_ID_PATTERNS = listOf(
             Regex("""(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/|youtube\.com/live/|music\.youtube\.com/watch\?(?:.*&)?v=)([A-Za-z0-9_-]{11})"""),
@@ -617,6 +866,53 @@ class YouTubeRepository {
             }
             return null
         }
+    }
+}
+
+object CommentTextCleaner {
+    private val BR_REGEX = Regex("""(?i)<br\s*/?>""")
+    private val P_BREAK_REGEX = Regex("""(?i)</p>\s*<p[^>]*>""")
+    private val TAG_REGEX = Regex("""<[^>]+>""")
+    private val ENTITY_REGEX = Regex("""&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos|nbsp);""")
+    private val MULTI_NEWLINE_REGEX = Regex("""\n{3,}""")
+
+    fun clean(raw: String?, isHtml: Boolean = true): String {
+        if (raw.isNullOrBlank()) return ""
+        if (!isHtml) return raw.trim()
+
+        val stripped = raw
+            .replace("\r\n", "\n")
+            .replace(BR_REGEX, "\n")
+            .replace(P_BREAK_REGEX, "\n\n")
+            .replace(TAG_REGEX, "")
+
+        val decoded = ENTITY_REGEX.replace(stripped) { match ->
+            when (val token = match.groupValues[1]) {
+                "amp" -> "&"
+                "lt" -> "<"
+                "gt" -> ">"
+                "quot" -> "\""
+                "apos" -> "'"
+                "nbsp" -> " "
+                else -> decodeNumericEntity(token) ?: match.value
+            }
+        }
+
+        return decoded
+            .lines()
+            .joinToString("\n") { it.trimEnd() }
+            .replace(MULTI_NEWLINE_REGEX, "\n\n")
+            .trim()
+    }
+
+    private fun decodeNumericEntity(token: String): String? {
+        val codePoint = when {
+            token.startsWith("#x", ignoreCase = true) -> token.substring(2).toIntOrNull(16)
+            token.startsWith("#") -> token.substring(1).toIntOrNull(10)
+            else -> null
+        } ?: return null
+        if (!Character.isValidCodePoint(codePoint)) return null
+        return String(Character.toChars(codePoint))
     }
 }
 

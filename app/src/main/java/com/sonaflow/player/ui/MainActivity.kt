@@ -56,6 +56,7 @@ import coil.imageLoader
 import coil.load
 import coil.request.ImageRequest
 import coil.size.Scale
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
@@ -70,13 +71,16 @@ import com.sonaflow.player.data.model.BackgroundMode
 import com.sonaflow.player.data.model.ChannelProfile
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.FormatUtils
+import com.sonaflow.player.data.model.LoopMode
 import com.sonaflow.player.data.model.QualityOption
 import com.sonaflow.player.data.model.SeekBarMath
 import com.sonaflow.player.data.model.SeekStepOption
 import com.sonaflow.player.data.model.TrackItem
 import com.sonaflow.player.data.model.UiMode
+import com.sonaflow.player.data.model.VideoCommentItem
 import com.sonaflow.player.data.model.YouTubeCategory
 import com.sonaflow.player.databinding.ActivityMainBinding
+import com.sonaflow.player.databinding.SheetCommentsBinding
 import com.sonaflow.player.databinding.SheetDownloadBinding
 import com.sonaflow.player.databinding.SheetQualityBinding
 import com.sonaflow.player.databinding.SheetTrackMenuBinding
@@ -88,6 +92,8 @@ import com.sonaflow.player.player.SonaFlowPlaybackService
 import com.sonaflow.player.ui.adapters.CarouselTrackAdapter
 import com.sonaflow.player.ui.adapters.ChannelListRow
 import com.sonaflow.player.ui.adapters.ChannelVideosAdapter
+import com.sonaflow.player.ui.adapters.CommentListRow
+import com.sonaflow.player.ui.adapters.CommentsAdapter
 import com.sonaflow.player.ui.adapters.DownloadAdapter
 import com.sonaflow.player.ui.adapters.SubscribedChannelChipItem
 import com.sonaflow.player.ui.adapters.SubscribedChannelsAdapter
@@ -152,6 +158,9 @@ class MainActivity : AppCompatActivity() {
     private var channelNextPageJob: Job? = null
     private var progressUpdaterJob: Job? = null
     private var seekOverlayFadeJob: Job? = null
+    private var commentsPreviewJob: Job? = null
+    private var commentsSheetJob: Job? = null
+    private var lastCommentsPreviewVideoId: String? = null
 
     private var activeSeekSide: SeekSide? = null
     private var accumulatedSeekSec: Int = 0
@@ -191,6 +200,10 @@ class MainActivity : AppCompatActivity() {
             syncPlayPauseUi(ctrl?.isPlaying == true)
             updateSeekProgressOnce()
             updatePipParams()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            renderLoopModeUi(PlaybackStateHolder.state.value.loopMode)
         }
     }
 
@@ -268,6 +281,8 @@ class MainActivity : AppCompatActivity() {
         channelNextPageJob?.cancel()
         progressUpdaterJob?.cancel()
         seekOverlayFadeJob?.cancel()
+        commentsPreviewJob?.cancel()
+        commentsSheetJob?.cancel()
         runCatching { unregisterReceiver(pipActionReceiver) }
         mediaController?.removeListener(playerListener)
         binding.playerView.player = null
@@ -378,7 +393,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchQuality(option: QualityOption) {
         if (option == QualityOption.AUDIO_ONLY) {
-            setPlayerViewMode(audioOnly = true)
+            if (!isFullscreen) {
+                setPlayerViewMode(audioOnly = true)
+            }
         } else if (isAudioOnlyView) {
             setPlayerViewMode(audioOnly = false)
         }
@@ -458,6 +475,7 @@ class MainActivity : AppCompatActivity() {
         binding.youtubeWatchSection.isVisible = isYoutube
         binding.videoCornerOverlay.isVisible = true
         binding.fullscreenControlsBar.isVisible = false
+        binding.fullscreenQualityOverlay.isVisible = false
 
         applyVideoStageStyle(
             if (isYoutube) VideoStageStyle.YOUTUBE_EDGE_TO_EDGE else VideoStageStyle.SPOTIFY_CARD
@@ -581,6 +599,7 @@ class MainActivity : AppCompatActivity() {
             binding.youtubeWatchSection.isVisible = false
             binding.videoCornerOverlay.isVisible = false
             binding.fullscreenControlsBar.isVisible = false
+            binding.fullscreenQualityOverlay.isVisible = false
             binding.vinylStageContainer.isVisible = false
             binding.videoAspectWrapper.isVisible = true
             binding.citrusVinylView.setSpinning(false)
@@ -663,6 +682,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyFullscreenUiState(fullscreen: Boolean) {
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        binding.fullscreenQualityOverlay.isVisible = false
         if (fullscreen) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             insetsController.systemBarsBehavior =
@@ -683,6 +703,10 @@ class MainActivity : AppCompatActivity() {
             binding.fullscreenControlsBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
             binding.fsSeekBar.layoutDirection = View.LAYOUT_DIRECTION_LTR
             binding.fsSeekBar.max = SeekBarMath.SEEK_BAR_MAX
+
+            val currentState = PlaybackStateHolder.state.value
+            binding.tvFsQuality.text = currentState.displayResolution
+            renderLoopModeUi(currentState.loopMode)
 
             binding.playerView.player = mediaController
             applyVideoStageStyle(VideoStageStyle.FULL_BLEED)
@@ -1710,24 +1734,28 @@ class MainActivity : AppCompatActivity() {
         binding.btnPlayerFullscreen.setOnClickListener { toggleFullscreen() }
         binding.btnFsExit.setOnClickListener { if (isFullscreen) toggleFullscreen() }
         binding.btnFsPlayPause.setOnClickListener { togglePlayPause() }
+        binding.btnFsRepeat.setOnClickListener { cycleLoopMode() }
+        binding.btnFsQuality.setOnClickListener { showFullscreenQualityOverlay() }
+        binding.fullscreenQualityOverlay.setOnClickListener { hideFullscreenQualityOverlay() }
+        binding.btnCloseFsQuality.setOnClickListener { hideFullscreenQualityOverlay() }
+        binding.fullscreenQualityPanel.setOnClickListener { /* Consume taps inside panel */ }
 
         // YouTube-style double-tap left/right seek + clean single-tap overlay toggle
         setupVideoDoubleTapGesture()
 
-        // Spotify Main Transport & Channel Subscribe
+        // Spotify Main Transport, Comments & Channel Subscribe
         binding.btnPlayerPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnPlayerNext.setOnClickListener { mediaController?.seekToNext() }
         binding.btnPlayerPrev.setOnClickListener { mediaController?.seekToPrevious() }
         binding.btnPlayerShuffle.setOnClickListener {
             sendCustomServiceCommand(SonaFlowPlaybackService.CMD_TOGGLE_SHUFFLE, Bundle.EMPTY)
         }
-        binding.btnPlayerRepeat.setOnClickListener {
-            sendCustomServiceCommand(SonaFlowPlaybackService.CMD_TOGGLE_REPEAT, Bundle.EMPTY)
-        }
+        binding.btnPlayerRepeat.setOnClickListener { cycleLoopMode() }
         binding.btnPlayerQuality.setOnClickListener { showQualitySheet() }
         binding.btnPlayerDownload.setOnClickListener {
             PlaybackStateHolder.state.value.currentTrack?.let { showDownloadSheet(it) }
         }
+        binding.btnSpotifyComments.setOnClickListener { showCommentsSheet() }
         binding.btnPlayerFavorite.setOnClickListener {
             PlaybackStateHolder.state.value.currentTrack?.let { toggleFavorite(it) }
         }
@@ -1748,7 +1776,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "عند الخروج: صوت فقط في الخلفية", Toast.LENGTH_SHORT).show()
         }
 
-        // YouTube Watch Screen Transport, Clickable Channel, Subscribe, Actions, & Related Videos
+        // YouTube Watch Screen Transport, Clickable Channel, Subscribe, Actions, Comments & Related Videos
         binding.btnYtWatchPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnYtWatchPrev.setOnClickListener { mediaController?.seekToPrevious() }
         binding.btnYtWatchNext.setOnClickListener { mediaController?.seekToNext() }
@@ -1772,6 +1800,7 @@ class MainActivity : AppCompatActivity() {
             PlaybackStateHolder.state.value.currentTrack?.let { showDownloadSheet(it) }
         }
         binding.btnYtActionQuality.setOnClickListener { showQualitySheet() }
+        binding.btnYtActionRepeat.setOnClickListener { cycleLoopMode() }
         binding.btnYtActionPip.setOnClickListener {
             app.prefs.backgroundMode = BackgroundMode.PIP
             enterPipNow()
@@ -1781,6 +1810,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "تم تفعيل الصوت في الخلفية عند الخروج", Toast.LENGTH_SHORT).show()
         }
         binding.btnYtActionFullscreen.setOnClickListener { toggleFullscreen() }
+        binding.cardYtComments.setOnClickListener { showCommentsSheet() }
 
         ytRelatedAdapter = VerticalTrackAdapter(
             onTrackClick = { track, list, index -> playTrackFromList(track, list, index) },
@@ -1827,6 +1857,7 @@ class MainActivity : AppCompatActivity() {
         binding.fsSeekBar.setOnSeekBarChangeListener(seekListener)
 
         setPlayerViewMode(isAudioOnlyView)
+        renderLoopModeUi(app.prefs.loopMode)
     }
 
     private fun setPlayerViewMode(audioOnly: Boolean) {
@@ -1909,9 +1940,13 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     if (isFullscreen) {
-                        binding.fullscreenControlsBar.isVisible = !binding.fullscreenControlsBar.isVisible
-                        if (binding.fullscreenControlsBar.isVisible) {
-                            updateSeekProgressOnce()
+                        if (binding.fullscreenQualityOverlay.isVisible) {
+                            hideFullscreenQualityOverlay()
+                        } else {
+                            binding.fullscreenControlsBar.isVisible = !binding.fullscreenControlsBar.isVisible
+                            if (binding.fullscreenControlsBar.isVisible) {
+                                updateSeekProgressOnce()
+                            }
                         }
                     } else {
                         binding.videoCornerOverlay.isVisible = !binding.videoCornerOverlay.isVisible
@@ -1920,6 +1955,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
+                    if (binding.fullscreenQualityOverlay.isVisible) return true
                     consumedRapidSeekTap = false
                     val width = binding.playerView.width
                     if (width <= 0) return false
@@ -1931,7 +1967,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         binding.playerView.setOnTouchListener { _, event ->
-            if (isInPictureInPictureMode || isAudioOnlyView) {
+            if (isInPictureInPictureMode || (isAudioOnlyView && !isFullscreen)) {
                 false
             } else {
                 gestureDetector.onTouchEvent(event)
@@ -2089,6 +2125,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 launch {
+                    app.prefs.loopModeFlow.collectLatest { mode ->
+                        renderLoopModeUi(mode)
+                    }
+                }
+                launch {
                     app.database.subscriptionDao().observeAll().collectLatest { subs ->
                         subscriptionsList = subs
                         renderSubscribedChannelsStrip()
@@ -2151,6 +2192,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvPlayerTitle.text = track.title
             binding.tvPlayerChannel.text = track.channel
             binding.tvPlayerQualityBtn.text = "الجودة: ${state.displayResolution}"
+            binding.tvFsQuality.text = state.displayResolution
             binding.tvPlayerStatusBadge.text = if (track.isOffline) {
                 "أوفلاين • ${state.displayResolution}"
             } else {
@@ -2203,6 +2245,11 @@ class MainActivity : AppCompatActivity() {
                 imageLoader.enqueue(req)
             }
 
+            if (track.videoId != lastCommentsPreviewVideoId) {
+                lastCommentsPreviewVideoId = track.videoId
+                loadCommentsPreviewForTrack(track)
+            }
+
             updateCurrentTrackFavoriteIcon()
             updateCurrentTrackSubscribeButtons()
         }
@@ -2213,7 +2260,7 @@ class MainActivity : AppCompatActivity() {
         val activeColor = ContextCompat.getColor(this, R.color.citrus_orange)
         val mutedColor = ContextCompat.getColor(this, R.color.text_muted)
         binding.btnPlayerShuffle.setColorFilter(if (state.shuffleEnabled) activeColor else mutedColor)
-        binding.btnPlayerRepeat.setColorFilter(if (state.repeatOneEnabled) activeColor else mutedColor)
+        renderLoopModeUi(state.loopMode)
 
         if (!state.errorMessage.isNullOrBlank() && state.errorMessage != "__RETRY__") {
             Toast.makeText(this, state.errorMessage, Toast.LENGTH_LONG).show()
@@ -2396,6 +2443,417 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    // ==================== 3-STATE LOOP / REPEAT UI SYNC ====================
+
+    private fun cycleLoopMode() {
+        val nextMode = PlaybackStateHolder.state.value.loopMode.next()
+        sendCustomServiceCommand(SonaFlowPlaybackService.CMD_TOGGLE_REPEAT, Bundle.EMPTY)
+        Toast.makeText(this, nextMode.arabicLabel, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun renderLoopModeUi(mode: LoopMode) {
+        val activeColor = ContextCompat.getColor(this, R.color.citrus_orange)
+        val mutedColor = ContextCompat.getColor(this, R.color.text_muted)
+        val secondaryColor = ContextCompat.getColor(this, R.color.text_secondary)
+        val primaryColor = ContextCompat.getColor(this, R.color.text_primary)
+        val whiteColor = ContextCompat.getColor(this, R.color.white)
+
+        val iconRes = if (mode == LoopMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat
+        val isActive = mode != LoopMode.OFF
+
+        // Spotify Player Repeat Icon
+        binding.btnPlayerRepeat.setImageResource(iconRes)
+        binding.btnPlayerRepeat.setColorFilter(if (isActive) activeColor else mutedColor)
+        binding.btnPlayerRepeat.contentDescription = mode.arabicLabel
+
+        // Fullscreen Overlay Repeat Icon
+        binding.btnFsRepeat.setImageResource(iconRes)
+        binding.btnFsRepeat.setColorFilter(if (isActive) activeColor else whiteColor)
+        binding.btnFsRepeat.contentDescription = mode.arabicLabel
+
+        // YouTube Watch Screen Repeat Pill
+        binding.ivYtActionRepeat.setImageResource(iconRes)
+        binding.tvYtActionRepeat.text = mode.shortLabel
+        if (isActive) {
+            binding.btnYtActionRepeat.setBackgroundResource(R.drawable.bg_espresso_card_selected)
+            binding.ivYtActionRepeat.setColorFilter(activeColor)
+            binding.tvYtActionRepeat.setTextColor(activeColor)
+        } else {
+            binding.btnYtActionRepeat.setBackgroundResource(R.drawable.bg_pill_dark)
+            binding.ivYtActionRepeat.setColorFilter(secondaryColor)
+            binding.tvYtActionRepeat.setTextColor(primaryColor)
+        }
+    }
+
+    // ==================== IN-FULLSCREEN QUALITY PICKER OVERLAY ====================
+
+    private fun showFullscreenQualityOverlay() {
+        val state = PlaybackStateHolder.state.value
+        val track = state.currentTrack ?: return
+        if (track.isOffline) {
+            Toast.makeText(
+                this,
+                "هذا الملف يعمل أوفلاين بجودته المحفوظة (${track.qualityBadge ?: "محلي"})",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val availableHeights = state.extractedMedia?.availableHeights().orEmpty()
+        binding.fsQualityOptionsList.removeAllViews()
+
+        for (option in QualityOption.selectorOrder) {
+            val isSelected = state.activeQuality == option
+            val isAvailable = option == QualityOption.AUTO ||
+                option == QualityOption.AUDIO_ONLY ||
+                availableHeights.isEmpty() ||
+                availableHeights.contains(option.targetHeight)
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpToPx(12), dpToPx(9), dpToPx(12), dpToPx(9))
+                setBackgroundResource(
+                    if (isSelected) R.drawable.bg_espresso_card_selected else R.drawable.bg_pill_dark
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dpToPx(6) }
+                alpha = if (isAvailable) 1.0f else 0.55f
+            }
+
+            val tvLabel = TextView(this).apply {
+                text = option.arabicLabel
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isSelected) R.color.citrus_orange else R.color.text_primary
+                    )
+                )
+                textSize = 13f
+                setTypeface(
+                    null,
+                    if (isSelected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+                )
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            row.addView(tvLabel)
+
+            if (!isAvailable) {
+                val tvTag = TextView(this).apply {
+                    text = "أقرب جودة"
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
+                    textSize = 10.5f
+                }
+                row.addView(tvTag)
+            } else if (isSelected) {
+                val ivCheck = ImageView(this).apply {
+                    setImageResource(R.drawable.ic_check_circle)
+                    setColorFilter(ContextCompat.getColor(this@MainActivity, R.color.citrus_orange))
+                    layoutParams = LinearLayout.LayoutParams(dpToPx(18), dpToPx(18))
+                }
+                row.addView(ivCheck)
+            }
+
+            row.setOnClickListener {
+                hideFullscreenQualityOverlay()
+                switchQuality(option)
+            }
+            binding.fsQualityOptionsList.addView(row)
+        }
+
+        binding.fullscreenControlsBar.isVisible = false
+        binding.fullscreenQualityOverlay.isVisible = true
+    }
+
+    private fun hideFullscreenQualityOverlay() {
+        binding.fullscreenQualityOverlay.isVisible = false
+    }
+
+    // ==================== YOUTUBE COMMENTS PREVIEW & BOTTOM SHEET ====================
+
+    private fun loadCommentsPreviewForTrack(track: TrackItem) {
+        commentsPreviewJob?.cancel()
+
+        if (track.isOffline) {
+            binding.tvYtCommentsCount.isVisible = false
+            binding.tvSpotifyCommentsCount.isVisible = false
+            binding.tvYtCommentsPreview.text = getString(R.string.comments_offline_title)
+            binding.tvSpotifyCommentsPreview.text = "أوفلاين"
+            return
+        }
+
+        val cached = app.youtubeRepository.getCachedComments(track.videoId)
+        if (cached != null) {
+            applyCommentsPreview(track.videoId, cached)
+            return
+        }
+
+        binding.tvYtCommentsCount.isVisible = false
+        binding.tvSpotifyCommentsCount.isVisible = false
+        binding.tvYtCommentsPreview.text = getString(R.string.comments_tap_to_read)
+        binding.tvSpotifyCommentsPreview.text = getString(R.string.comments_tap_to_read)
+
+        commentsPreviewJob = lifecycleScope.launch {
+            delay(650L)
+            runCatching { app.youtubeRepository.loadComments(track.videoId, forceRefresh = false) }
+                .onSuccess { result ->
+                    if (PlaybackStateHolder.state.value.currentTrack?.videoId == track.videoId) {
+                        applyCommentsPreview(track.videoId, result)
+                    }
+                }
+        }
+    }
+
+    private fun applyCommentsPreview(
+        videoId: String,
+        result: com.sonaflow.player.data.model.CommentsPageResult
+    ) {
+        if (PlaybackStateHolder.state.value.currentTrack?.videoId != videoId) return
+
+        if (result.isDisabled) {
+            binding.tvYtCommentsCount.isVisible = false
+            binding.tvSpotifyCommentsCount.isVisible = false
+            binding.tvYtCommentsPreview.text = getString(R.string.comments_disabled_title)
+            binding.tvSpotifyCommentsPreview.text = "معطّلة"
+            return
+        }
+
+        val countFormatted = FormatUtils.formatCompactCount(result.totalCount)
+        if (countFormatted.isNotBlank()) {
+            binding.tvYtCommentsCount.text = countFormatted
+            binding.tvYtCommentsCount.isVisible = true
+            binding.tvSpotifyCommentsCount.text = "($countFormatted)"
+            binding.tvSpotifyCommentsCount.isVisible = true
+        } else {
+            binding.tvYtCommentsCount.isVisible = false
+            binding.tvSpotifyCommentsCount.isVisible = false
+        }
+
+        val firstComment = result.comments.firstOrNull()
+        if (firstComment != null) {
+            val snippet = firstComment.text.replace('\n', ' ').trim()
+            binding.tvYtCommentsPreview.text = "${firstComment.authorName}: $snippet"
+            binding.tvSpotifyCommentsPreview.text = snippet
+        } else {
+            binding.tvYtCommentsPreview.text = getString(R.string.comments_empty_title)
+            binding.tvSpotifyCommentsPreview.text = getString(R.string.comments_empty_title)
+        }
+    }
+
+    private fun showCommentsSheet() {
+        val track = PlaybackStateHolder.state.value.currentTrack ?: return
+        val dialog = BottomSheetDialog(this)
+        val sheetBinding = SheetCommentsBinding.inflate(layoutInflater)
+        dialog.setContentView(sheetBinding.root)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        dialog.behavior.skipCollapsed = true
+
+        val targetHeight = (resources.displayMetrics.heightPixels * 0.68f).toInt().coerceAtLeast(dpToPx(360))
+        sheetBinding.commentsContentContainer.layoutParams =
+            sheetBinding.commentsContentContainer.layoutParams.apply { height = targetHeight }
+
+        sheetBinding.btnCloseComments.setOnClickListener { dialog.dismiss() }
+
+        if (track.isOffline) {
+            sheetBinding.rvComments.isVisible = false
+            sheetBinding.commentsLoadingBar.isVisible = false
+            sheetBinding.commentsEmptyState.isVisible = true
+            sheetBinding.tvCommentsEmptyTitle.text = getString(R.string.comments_offline_title)
+            sheetBinding.tvCommentsEmptySub.text = getString(R.string.comments_offline_sub)
+            sheetBinding.btnCommentsRetry.isVisible = false
+            dialog.show()
+            return
+        }
+
+        var currentComments: List<VideoCommentItem> = emptyList()
+        var hasNextPage = false
+        var isLoadingMore = false
+        val replyJobs = mutableListOf<Job>()
+        lateinit var commentsAdapter: CommentsAdapter
+
+        fun submitCommentRows() {
+            val rows = buildList {
+                for (c in currentComments) {
+                    add(CommentListRow.Comment(c))
+                }
+                if (isLoadingMore) {
+                    add(CommentListRow.LoadingFooter)
+                }
+            }
+            commentsAdapter.submitList(rows)
+        }
+
+        commentsAdapter = CommentsAdapter(
+            onToggleReplies = { clicked ->
+                if (clicked.repliesExpanded) {
+                    currentComments = currentComments.map {
+                        if (it.id == clicked.id) it.copy(repliesExpanded = false) else it
+                    }
+                    submitCommentRows()
+                } else if (clicked.replies.isNotEmpty()) {
+                    currentComments = currentComments.map {
+                        if (it.id == clicked.id) it.copy(repliesExpanded = true) else it
+                    }
+                    submitCommentRows()
+                } else if (!clicked.isLoadingReplies) {
+                    currentComments = currentComments.map {
+                        if (it.id == clicked.id) it.copy(isLoadingReplies = true) else it
+                    }
+                    submitCommentRows()
+
+                    val job = lifecycleScope.launch {
+                        runCatching {
+                            app.youtubeRepository.loadCommentReplies(track.videoId, clicked.id)
+                        }.onSuccess { replies ->
+                            currentComments = currentComments.map {
+                                if (it.id == clicked.id) {
+                                    it.copy(
+                                        replies = replies,
+                                        repliesExpanded = replies.isNotEmpty(),
+                                        isLoadingReplies = false
+                                    )
+                                } else {
+                                    it
+                                }
+                            }
+                            submitCommentRows()
+                            if (replies.isEmpty()) {
+                                Toast.makeText(this@MainActivity, "لا توجد ردود متاحة حالياً", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure {
+                            currentComments = currentComments.map {
+                                if (it.id == clicked.id) it.copy(isLoadingReplies = false) else it
+                            }
+                            submitCommentRows()
+                            Toast.makeText(this@MainActivity, "تعذر تحميل الردود", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    replyJobs.add(job)
+                }
+            },
+            onAuthorClick = { channelUrl, channelName ->
+                dialog.dismiss()
+                if (isPlayerExpanded) collapsePlayerOverlay()
+                openChannelScreen(channelUrl, channelName)
+            }
+        )
+
+        val layoutManager = LinearLayoutManager(this)
+        sheetBinding.rvComments.layoutManager = layoutManager
+        sheetBinding.rvComments.adapter = commentsAdapter
+        sheetBinding.rvComments.setItemViewCacheSize(16)
+
+        fun renderPageResult(result: com.sonaflow.player.data.model.CommentsPageResult) {
+            applyCommentsPreview(track.videoId, result)
+            sheetBinding.commentsLoadingBar.isVisible = false
+            sheetBinding.btnCommentsRetry.isVisible = false
+
+            if (result.isDisabled) {
+                sheetBinding.rvComments.isVisible = false
+                sheetBinding.tvCommentsSheetCount.isVisible = false
+                sheetBinding.commentsEmptyState.isVisible = true
+                sheetBinding.tvCommentsEmptyTitle.text = getString(R.string.comments_disabled_title)
+                sheetBinding.tvCommentsEmptySub.text = getString(R.string.comments_disabled_sub)
+                return
+            }
+
+            val countText = FormatUtils.formatCompactCount(result.totalCount)
+            sheetBinding.tvCommentsSheetCount.isVisible = countText.isNotBlank()
+            sheetBinding.tvCommentsSheetCount.text = countText
+
+            if (result.comments.isEmpty()) {
+                sheetBinding.rvComments.isVisible = false
+                sheetBinding.commentsEmptyState.isVisible = true
+                sheetBinding.tvCommentsEmptyTitle.text = getString(R.string.comments_empty_title)
+                sheetBinding.tvCommentsEmptySub.text = getString(R.string.comments_empty_sub)
+                return
+            }
+
+            val existingById = currentComments.associateBy { it.id }
+            currentComments = result.comments.map { fresh ->
+                val prev = existingById[fresh.id]
+                if (prev != null) {
+                    fresh.copy(
+                        replies = prev.replies.ifEmpty { fresh.replies },
+                        repliesExpanded = prev.repliesExpanded,
+                        isLoadingReplies = prev.isLoadingReplies
+                    )
+                } else {
+                    fresh
+                }
+            }
+            hasNextPage = result.hasNextPage
+            sheetBinding.commentsEmptyState.isVisible = false
+            sheetBinding.rvComments.isVisible = true
+            submitCommentRows()
+        }
+
+        fun loadInitial(forceRefresh: Boolean) {
+            if (!forceRefresh) {
+                app.youtubeRepository.getCachedComments(track.videoId)?.let { cached ->
+                    renderPageResult(cached)
+                    return
+                }
+            }
+            sheetBinding.commentsEmptyState.isVisible = false
+            sheetBinding.rvComments.isVisible = false
+            sheetBinding.commentsLoadingBar.isVisible = true
+
+            commentsSheetJob?.cancel()
+            commentsSheetJob = lifecycleScope.launch {
+                runCatching {
+                    app.youtubeRepository.loadComments(track.videoId, forceRefresh = forceRefresh)
+                }.onSuccess { result ->
+                    renderPageResult(result)
+                }.onFailure { err ->
+                    sheetBinding.commentsLoadingBar.isVisible = false
+                    sheetBinding.rvComments.isVisible = false
+                    sheetBinding.commentsEmptyState.isVisible = true
+                    sheetBinding.tvCommentsEmptyTitle.text = getString(R.string.comments_error_title)
+                    sheetBinding.tvCommentsEmptySub.text = err.message ?: "تحقق من الاتصال بالإنترنت"
+                    sheetBinding.btnCommentsRetry.isVisible = true
+                }
+            }
+        }
+
+        sheetBinding.btnCommentsRetry.setOnClickListener { loadInitial(forceRefresh = true) }
+
+        // Infinite-scroll pagination via CommentsInfo.getMoreItems(getNextPage)
+        sheetBinding.rvComments.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || isLoadingMore || !hasNextPage) return
+                val total = layoutManager.itemCount
+                val lastVisible = layoutManager.findLastVisibleItemPosition()
+                if (lastVisible >= total - 4) {
+                    isLoadingMore = true
+                    submitCommentRows()
+                    commentsSheetJob = lifecycleScope.launch {
+                        runCatching {
+                            app.youtubeRepository.loadMoreComments(track.videoId)
+                        }.onSuccess { moreResult ->
+                            isLoadingMore = false
+                            renderPageResult(moreResult)
+                        }.onFailure {
+                            isLoadingMore = false
+                            submitCommentRows()
+                        }
+                    }
+                }
+            }
+        })
+
+        dialog.setOnDismissListener {
+            commentsSheetJob?.cancel()
+            replyJobs.forEach { it.cancel() }
+            replyJobs.clear()
+        }
+
+        dialog.show()
+        loadInitial(forceRefresh = false)
+    }
+
     private fun showDownloadSheet(track: TrackItem) {
         if (track.isOffline) {
             Toast.makeText(this, "هذا المقطع محمّل بالفعل للتشغيل أوفلاين", Toast.LENGTH_SHORT).show()
@@ -2550,6 +3008,7 @@ class MainActivity : AppCompatActivity() {
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     when {
+                        binding.fullscreenQualityOverlay.isVisible -> hideFullscreenQualityOverlay()
                         isFullscreen -> toggleFullscreen()
                         isPlayerExpanded -> collapsePlayerOverlay()
                         isChannelScreenOpen -> closeChannelScreen()
