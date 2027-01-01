@@ -148,4 +148,14 @@
     <string name="websites_open_source">فتح المصدر الأصلي</string>
     <string name="websites_play_video">تشغيل الفيديو داخل SonaFlow</string>
     <string name="websites_play_audio">تشغيل الصوت داخل SonaFlow</string>
+
+    <!-- v2.3.0: Multi-Method Integration, Embedded Browser Mode & Sync Logs -->
+    <string name="websites_embedded_mode_badge">🌐 وضع التصفح المدمج نشط</string>
+    <string name="websites_embedded_header_sub">تصفح مدمج آمن مع حماية SSRF</string>
+    <string name="websites_open_embedded">فتح التصفح المدمج</string>
+    <string name="websites_switch_structured">القسم المنظم</string>
+    <string name="websites_switch_embedded">التصفح المدمج</string>
+    <string name="websites_sync_logs_title">سجل المزامنة والتشخيص</string>
+    <string name="websites_sync_logs_empty">لا توجد سجلات مزامنة مسجلة لهذا الموقع بعد</string>
+    <string name="websites_view_logs">سجل المزامنة</string>
 </resources>

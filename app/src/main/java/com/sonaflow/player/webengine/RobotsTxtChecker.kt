@@ -12,7 +12,8 @@ data class RobotsRule(
 data class RobotsPolicy(
     val rules: List<RobotsRule>,
     val sitemaps: List<String>,
-    val crawlDelayMs: Long = 0L
+    val crawlDelayMs: Long = 0L,
+    val fetchStatus: RobotsFetchStatus = RobotsFetchStatus.MISSING_ALLOW_ALL
 ) {
     /**
      * Evaluates path per RFC 9309:
@@ -139,11 +140,27 @@ data class RobotsPolicy(
             return RobotsPolicy(
                 rules = effectiveRules,
                 sitemaps = sitemaps.distinct().take(5),
-                crawlDelayMs = effectiveDelay
+                crawlDelayMs = effectiveDelay,
+                fetchStatus = RobotsFetchStatus.PARSED
             )
         }
     }
 }
+
+enum class RobotsFetchStatus {
+    PARSED,
+    MISSING_ALLOW_ALL,
+    SERVER_AUTH_401,
+    SERVER_FORBIDDEN_403,
+    SERVER_RATE_LIMITED_429
+}
+
+data class RobotsEvaluation(
+    val allowed: Boolean,
+    val blockedByRobotsRule: Boolean = false,
+    val httpStatusCode: Int? = null,
+    val reason: String? = null
+)
 
 class RobotsTxtChecker(
     private val httpClient: SafeWebHttpClient
@@ -163,10 +180,29 @@ class RobotsTxtChecker(
         val policy = runCatching {
             val resp = httpClient.fetchText(robotsUrl, checkRobots = false)
             when (resp.statusCode) {
-                in 200..299 -> RobotsPolicy.parse(resp.body)
-                401, 403 -> RobotsPolicy(
+                in 200..299 -> {
+                    val lower = resp.body.take(400).lowercase(Locale.US)
+                    if (lower.contains("<html") || lower.contains("<!doctype")) {
+                        // Some sites return an HTML 200 soft-404 page instead of robots.txt
+                        RobotsPolicy.ALLOW_ALL
+                    } else {
+                        RobotsPolicy.parse(resp.body)
+                    }
+                }
+                401 -> RobotsPolicy(
                     rules = listOf(RobotsRule(allow = false, pattern = "/")),
-                    sitemaps = emptyList()
+                    sitemaps = emptyList(),
+                    fetchStatus = RobotsFetchStatus.SERVER_AUTH_401
+                )
+                403 -> RobotsPolicy(
+                    rules = listOf(RobotsRule(allow = false, pattern = "/")),
+                    sitemaps = emptyList(),
+                    fetchStatus = RobotsFetchStatus.SERVER_FORBIDDEN_403
+                )
+                429 -> RobotsPolicy(
+                    rules = listOf(RobotsRule(allow = false, pattern = "/")),
+                    sitemaps = emptyList(),
+                    fetchStatus = RobotsFetchStatus.SERVER_RATE_LIMITED_429
                 )
                 else -> RobotsPolicy.ALLOW_ALL
             }
@@ -176,17 +212,53 @@ class RobotsTxtChecker(
         return policy
     }
 
-    suspend fun isUrlAllowed(url: String): Boolean {
+    suspend fun evaluateUrl(url: String): RobotsEvaluation {
         val policy = getPolicyForUrl(url)
-        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        when (policy.fetchStatus) {
+            RobotsFetchStatus.SERVER_AUTH_401 -> return RobotsEvaluation(
+                allowed = false,
+                blockedByRobotsRule = false,
+                httpStatusCode = 401,
+                reason = "الخادم يتطلب تسجيل دخول (HTTP 401 عند فحص robots.txt) — لا يتم تجاوز المصادقة"
+            )
+            RobotsFetchStatus.SERVER_FORBIDDEN_403 -> return RobotsEvaluation(
+                allowed = false,
+                blockedByRobotsRule = false,
+                httpStatusCode = 403,
+                reason = "الخادم أو جدار الحماية (WAF/Cloudflare) رفض الوصول التلقائي (HTTP 403) — لا يتم تجاوز أنظمة الحماية"
+            )
+            RobotsFetchStatus.SERVER_RATE_LIMITED_429 -> return RobotsEvaluation(
+                allowed = false,
+                blockedByRobotsRule = false,
+                httpStatusCode = 429,
+                reason = "الموقع يحدّ من معدل الطلبات حالياً (HTTP 429) — حاول لاحقاً"
+            )
+            else -> Unit
+        }
+
+        val uri = runCatching { URI(url) }.getOrNull() ?: return RobotsEvaluation(
+            allowed = false,
+            reason = "الرابط غير صالح"
+        )
         val path = buildString {
             append(uri.rawPath?.takeIf { it.isNotBlank() } ?: "/")
             if (!uri.rawQuery.isNullOrBlank()) {
                 append("?").append(uri.rawQuery)
             }
         }
-        return policy.isPathAllowed(path)
+        val pathAllowed = policy.isPathAllowed(path)
+        return if (pathAllowed) {
+            RobotsEvaluation(allowed = true)
+        } else {
+            RobotsEvaluation(
+                allowed = false,
+                blockedByRobotsRule = true,
+                reason = "يمنع ملف robots.txt الخاص بالموقع الفهرسة التلقائية للمسار ($path)"
+            )
+        }
     }
+
+    suspend fun isUrlAllowed(url: String): Boolean = evaluateUrl(url).allowed
 
     companion object {
         private const val CACHE_TTL_MS = 30 * 60 * 1000L

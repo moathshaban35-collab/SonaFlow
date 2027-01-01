@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SearchSignalEntity::class,
         CachedFeedEntity::class,
         WebsiteEntity::class,
-        WebsiteItemEntity::class
+        WebsiteItemEntity::class,
+        WebsiteSyncLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SonaFlowDatabase : RoomDatabase() {
@@ -30,6 +31,7 @@ abstract class SonaFlowDatabase : RoomDatabase() {
     abstract fun cachedFeedDao(): CachedFeedDao
     abstract fun websiteDao(): WebsiteDao
     abstract fun websiteItemDao(): WebsiteItemDao
+    abstract fun websiteSyncLogDao(): WebsiteSyncLogDao
 
     companion object {
         @Volatile
@@ -148,6 +150,36 @@ abstract class SonaFlowDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE integrated_websites ADD COLUMN lastSuccessfulSyncAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE integrated_websites ADD COLUMN embeddedModeActive INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE integrated_websites ADD COLUMN embeddingAllowed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE integrated_websites ADD COLUMN extractionStatus TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE integrated_websites ADD COLUMN availableFeaturesJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `website_sync_logs` (
+                        `id` TEXT NOT NULL,
+                        `websiteId` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        `methodUsed` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `addedCount` INTEGER NOT NULL,
+                        `updatedCount` INTEGER NOT NULL,
+                        `removedCount` INTEGER NOT NULL,
+                        `totalItems` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `diagnosticMessage` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`websiteId`) REFERENCES `integrated_websites`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_website_sync_logs_websiteId_timestampMs` ON `website_sync_logs` (`websiteId`, `timestampMs`)")
+            }
+        }
+
         fun getInstance(context: Context): SonaFlowDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -155,7 +187,7 @@ abstract class SonaFlowDatabase : RoomDatabase() {
                     SonaFlowDatabase::class.java,
                     "sonaflow.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -124,14 +124,49 @@
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Last Sync Time & Sync Status -->
+    <!-- Active Embedded Browser Mode Indicator -->
+    <TextView
+        android:id="@+id/tvSiteEmbeddedBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:background="@drawable/bg_espresso_card_selected"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp"
+        android:text="@string/websites_embedded_mode_badge"
+        android:textColor="@color/citrus_orange_light"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Extraction Status & Diagnostic Summary -->
+    <TextView
+        android:id="@+id/tvSiteExtractionStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:textColor="@color/text_primary"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
+    <!-- Available Features Line -->
+    <TextView
+        android:id="@+id/tvSiteFeatures"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="@color/citrus_orange_light"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+    <!-- Last Successful Sync Time & Sync Status -->
     <TextView
         android:id="@+id/tvSiteSyncInfo"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="5dp"
         android:textColor="@color/text_secondary"
-        android:textSize="11.5sp" />
+        android:textSize="11sp" />
 
     <!-- Optional Error / Warning Notice -->
     <TextView
@@ -159,7 +194,7 @@
             android:layout_width="0dp"
             android:layout_height="36dp"
             android:layout_marginEnd="6dp"
-            android:layout_weight="1.3"
+            android:layout_weight="1.35"
             android:background="@drawable/bg_pill_orange"
             android:clickable="true"
             android:focusable="true"
@@ -174,7 +209,7 @@
             android:layout_width="0dp"
             android:layout_height="36dp"
             android:layout_marginEnd="6dp"
-            android:layout_weight="1"
+            android:layout_weight="0.95"
             android:background="@drawable/bg_pill_dark"
             android:clickable="true"
             android:focusable="true"
@@ -185,27 +220,40 @@
             android:textStyle="bold" />
 
         <ImageView
+            android:id="@+id/btnSiteLogs"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_circle_espresso"
+            android:clickable="true"
+            android:contentDescription="@string/websites_view_logs"
+            android:focusable="true"
+            android:padding="7dp"
+            android:src="@drawable/ic_history"
+            app:tint="@color/citrus_orange_light" />
+
+        <ImageView
             android:id="@+id/btnSiteEdit"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:layout_marginEnd="6dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_circle_espresso"
             android:clickable="true"
             android:contentDescription="@string/websites_edit"
             android:focusable="true"
-            android:padding="8dp"
+            android:padding="7dp"
             android:src="@drawable/ic_edit"
             app:tint="@color/text_secondary" />
 
         <ImageView
             android:id="@+id/btnSiteDelete"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="@drawable/bg_circle_espresso"
             android:clickable="true"
             android:contentDescription="@string/websites_delete"
             android:focusable="true"
-            android:padding="8dp"
+            android:padding="7dp"
             android:src="@drawable/ic_delete"
             app:tint="@color/status_error" />
     </LinearLayout>

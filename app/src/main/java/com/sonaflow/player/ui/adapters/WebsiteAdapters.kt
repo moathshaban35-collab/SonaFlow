@@ -19,6 +19,7 @@ import com.sonaflow.player.databinding.ItemWebsiteDashboardBinding
 import com.sonaflow.player.webengine.ExtractionStrategy
 import com.sonaflow.player.webengine.WebsiteConnectionStatus
 import com.sonaflow.player.webengine.WebsiteContentType
+import com.sonaflow.player.webengine.WebsiteJsonCodec
 import com.sonaflow.player.webengine.WebsiteSyncStatus
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -27,6 +28,7 @@ import java.util.Locale
 class ConnectedWebsitesAdapter(
     private val onOpenSection: (WebsiteEntity) -> Unit,
     private val onSync: (WebsiteEntity) -> Unit,
+    private val onViewLogs: (WebsiteEntity) -> Unit,
     private val onEdit: (WebsiteEntity) -> Unit,
     private val onDelete: (WebsiteEntity) -> Unit
 ) : ListAdapter<WebsiteEntity, ConnectedWebsitesAdapter.VH>(
@@ -54,6 +56,7 @@ class ConnectedWebsitesAdapter(
         val sync = WebsiteSyncStatus.fromCode(site.syncStatus)
         val type = WebsiteContentType.fromCode(site.contentType)
         val method = ExtractionStrategy.fromCode(site.extractionMethod)
+        val features = WebsiteJsonCodec.decodeStringList(site.availableFeaturesJson)
 
         with(holder.binding) {
             tvSiteName.text = site.name
@@ -85,18 +88,40 @@ class ConnectedWebsitesAdapter(
             tvSiteItemCount.text = "${site.itemCount} عنصر"
             tvSiteMethod.text = method.arabicLabel
 
-            val lastSyncStr = if (site.lastSyncedAt > 0L) {
-                SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(site.lastSyncedAt))
+            tvSiteEmbeddedBadge.isVisible = site.embeddedModeActive
+
+            if (site.extractionStatus.isNotBlank()) {
+                tvSiteExtractionStatus.isVisible = true
+                tvSiteExtractionStatus.text = site.extractionStatus
             } else {
-                "لم تتم بعد"
+                tvSiteExtractionStatus.isVisible = false
             }
-            tvSiteSyncInfo.text = "حالة المزامنة: ${sync.arabicLabel} • آخر تحديث: $lastSyncStr"
+
+            if (features.isNotEmpty()) {
+                tvSiteFeatures.isVisible = true
+                tvSiteFeatures.text = "الميزات: ${features.joinToString(" • ")}"
+            } else {
+                tvSiteFeatures.isVisible = false
+            }
+
+            val lastSuccessStr = if (site.lastSuccessfulSyncAt > 0L) {
+                SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(site.lastSuccessfulSyncAt))
+            } else {
+                "لم تنجح بعد"
+            }
+            tvSiteSyncInfo.text = "المزامنة: ${sync.arabicLabel} • آخر مزامنة ناجحة: $lastSuccessStr"
 
             if (!site.lastError.isNullOrBlank()) {
                 tvSiteError.isVisible = true
                 tvSiteError.text = site.lastError
             } else {
                 tvSiteError.isVisible = false
+            }
+
+            btnSiteOpen.text = if (site.embeddedModeActive && site.itemCount == 0) {
+                ctx.getString(R.string.websites_open_embedded)
+            } else {
+                ctx.getString(R.string.websites_open_section)
             }
 
             val isBusy = sync == WebsiteSyncStatus.SYNCING
@@ -106,6 +131,7 @@ class ConnectedWebsitesAdapter(
             root.setOnClickListener { onOpenSection(site) }
             btnSiteOpen.setOnClickListener { onOpenSection(site) }
             btnSiteSync.setOnClickListener { onSync(site) }
+            btnSiteLogs.setOnClickListener { onViewLogs(site) }
             btnSiteEdit.setOnClickListener { onEdit(site) }
             btnSiteDelete.setOnClickListener { onDelete(site) }
         }

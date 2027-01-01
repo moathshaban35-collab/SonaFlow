@@ -151,6 +151,11 @@ data class WebsiteEntity(
     val nextPageUrl: String = "",
     val robotsAllowed: Boolean = true,
     val lastSyncedAt: Long = 0L,
+    val lastSuccessfulSyncAt: Long = 0L,
+    val embeddedModeActive: Boolean = false,
+    val embeddingAllowed: Boolean = false,
+    val extractionStatus: String = "",
+    val availableFeaturesJson: String = "[]",
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -193,4 +198,30 @@ data class WebsiteItemEntity(
     val isDetailFetched: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
     val fetchedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "website_sync_logs",
+    foreignKeys = [
+        ForeignKey(
+            entity = WebsiteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["websiteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["websiteId", "timestampMs"])]
+)
+data class WebsiteSyncLogEntity(
+    @PrimaryKey val id: String,
+    val websiteId: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val methodUsed: String = "",
+    val status: String = WebsiteSyncStatus.IDLE.code,
+    val addedCount: Int = 0,
+    val updatedCount: Int = 0,
+    val removedCount: Int = 0,
+    val totalItems: Int = 0,
+    val durationMs: Long = 0L,
+    val diagnosticMessage: String = ""
 )

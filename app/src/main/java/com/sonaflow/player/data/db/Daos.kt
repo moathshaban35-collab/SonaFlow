@@ -201,3 +201,15 @@ interface WebsiteItemDao {
     @Query("DELETE FROM website_items WHERE websiteId = :websiteId")
     suspend fun deleteForWebsite(websiteId: String)
 }
+
+@Dao
+interface WebsiteSyncLogDao {
+    @Query("SELECT * FROM website_sync_logs WHERE websiteId = :websiteId ORDER BY timestampMs DESC LIMIT 25")
+    suspend fun getRecentForWebsite(websiteId: String): List<WebsiteSyncLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: WebsiteSyncLogEntity)
+
+    @Query("DELETE FROM website_sync_logs WHERE websiteId = :websiteId AND id NOT IN (SELECT id FROM website_sync_logs WHERE websiteId = :websiteId ORDER BY timestampMs DESC LIMIT 25)")
+    suspend fun pruneOldForWebsite(websiteId: String)
+}

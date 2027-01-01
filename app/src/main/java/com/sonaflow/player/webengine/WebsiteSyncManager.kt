@@ -9,11 +9,13 @@ import androidx.work.WorkManager
 import com.sonaflow.player.data.db.SonaFlowDatabase
 import com.sonaflow.player.data.db.WebsiteEntity
 import com.sonaflow.player.data.db.WebsiteItemEntity
+import com.sonaflow.player.data.db.WebsiteSyncLogEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class SyncDiffReport(
@@ -154,10 +156,13 @@ object WebsiteSyncDiffEngine {
 class WebsiteIntegrationRepository(
     private val context: Context,
     private val database: SonaFlowDatabase,
-    val analyzer: DynamicWebsiteAnalyzer = DynamicWebsiteAnalyzer()
+    val analyzer: DynamicWebsiteAnalyzer = DynamicWebsiteAnalyzer(
+        jsRenderer = AndroidPermittedJsDomRenderer(context.applicationContext)
+    )
 ) {
     private val websiteDao get() = database.websiteDao()
     private val itemDao get() = database.websiteItemDao()
+    private val syncLogDao get() = database.websiteSyncLogDao()
 
     fun observeWebsites(): Flow<List<WebsiteEntity>> = websiteDao.observeAll()
 
@@ -168,15 +173,29 @@ class WebsiteIntegrationRepository(
         websiteDao.getById(websiteId)
     }
 
+    suspend fun getSyncLogs(websiteId: String): List<WebsiteSyncLogEntity> = withContext(Dispatchers.IO) {
+        syncLogDao.getRecentForWebsite(websiteId)
+    }
+
+    suspend fun setEmbeddedModeActive(websiteId: String, active: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val site = websiteDao.getById(websiteId) ?: return@withContext false
+        if (active && !site.embeddingAllowed) return@withContext false
+        websiteDao.upsert(site.copy(embeddedModeActive = active))
+        true
+    }
+
     /**
-     * Connects to a URL, validates SSRF & robots.txt, analyzes structure & content type,
-     * creates/updates the dedicated Website section in Room, and schedules background sync.
+     * Connects to a URL, validates SSRF & robots.txt, evaluates multiple permitted methods,
+     * creates/updates the dedicated Website section in Room, logs detailed diagnostics,
+     * and schedules background sync. Never reports sync success when no usable content or
+     * embedded browsing mode is available.
      */
     suspend fun addAndAnalyzeWebsite(
         rawUrl: String,
         customName: String? = null,
         onStage: (suspend (String) -> Unit)? = null
     ): WebsiteEntity = withContext(Dispatchers.IO) {
+        val startedMs = System.currentTimeMillis()
         val validatedUrl = UrlSecurityValidator.normalizeAndValidateSyntax(rawUrl)
         val canonicalBase = UrlSecurityValidator.extractCanonicalBaseUrl(validatedUrl)
         val websiteId = WebsiteSyncDiffEngine.computeWebsiteId(canonicalBase)
@@ -185,6 +204,7 @@ class WebsiteIntegrationRepository(
         try {
             val analysis = analyzer.analyzeWebsite(validatedUrl, onStage)
             val now = System.currentTimeMillis()
+            val durationMs = (now - startedMs).coerceAtLeast(1L)
             val finalName = customName?.trim()?.takeIf { it.isNotBlank() } ?: analysis.name
             val resolvedId = WebsiteSyncDiffEngine.computeWebsiteId(analysis.canonicalBaseUrl)
             val prevRecord = websiteDao.getById(resolvedId) ?: existing
@@ -198,8 +218,11 @@ class WebsiteIntegrationRepository(
                 nowMs = now
             )
 
-            val totalCountAfterDiff = (existingItems.size - diff.removedCount + diff.addedCount).coerceAtLeast(diff.itemsToUpsert.size)
-            val entity = WebsiteEntity(
+            val embeddedActive = analysis.embeddedModeRecommended && analysis.embeddingAllowed
+            val provisionalCount = (existingItems.size - diff.removedCount + diff.addedCount)
+                .coerceAtLeast(diff.itemsToUpsert.size)
+
+            val provisionalEntity = WebsiteEntity(
                 id = resolvedId,
                 name = finalName,
                 url = analysis.inputUrl,
@@ -209,28 +232,59 @@ class WebsiteIntegrationRepository(
                 contentType = analysis.contentType.code,
                 extractionMethod = analysis.extractionStrategy.code,
                 connectionStatus = WebsiteConnectionStatus.CONNECTED.code,
-                syncStatus = if (analysis.warningMessage == null) WebsiteSyncStatus.SUCCESS.code else WebsiteSyncStatus.PARTIAL.code,
-                itemCount = totalCountAfterDiff,
+                syncStatus = WebsiteSyncStatus.SYNCING.code,
+                itemCount = provisionalCount,
                 categoriesJson = WebsiteJsonCodec.encodeCategories(analysis.categories),
                 feedUrl = analysis.feedUrl.orEmpty(),
                 apiBaseUrl = analysis.apiBaseUrl.orEmpty(),
                 nextPageUrl = analysis.nextPageUrl.orEmpty(),
                 robotsAllowed = analysis.robotsAllowed,
                 lastSyncedAt = now,
+                lastSuccessfulSyncAt = prevRecord?.lastSuccessfulSyncAt ?: 0L,
+                embeddedModeActive = embeddedActive,
+                embeddingAllowed = analysis.embeddingAllowed,
+                extractionStatus = analysis.extractionStatusMessage,
+                availableFeaturesJson = WebsiteJsonCodec.encodeStringList(analysis.availableFeatures),
                 lastError = analysis.warningMessage,
                 createdAt = prevRecord?.createdAt ?: now
             )
 
-            websiteDao.upsert(entity)
+            websiteDao.upsert(provisionalEntity)
             if (diff.itemsToUpsert.isNotEmpty()) {
                 itemDao.upsertAll(diff.itemsToUpsert)
             }
             if (diff.idsToDelete.isNotEmpty()) {
                 itemDao.deleteByIds(resolvedId, diff.idsToDelete)
             }
+
             val exactCount = itemDao.countForWebsite(resolvedId)
-            val finalEntity = entity.copy(itemCount = exactCount)
+            val hasUsableOutcome = exactCount > 0 || embeddedActive
+            val resolvedSyncStatus = resolveHonestSyncStatus(
+                exactItemCount = exactCount,
+                embeddedActive = embeddedActive,
+                hasWarning = analysis.warningMessage != null
+            )
+
+            val finalEntity = provisionalEntity.copy(
+                itemCount = exactCount,
+                syncStatus = resolvedSyncStatus.code,
+                lastSuccessfulSyncAt = if (hasUsableOutcome) now else (prevRecord?.lastSuccessfulSyncAt ?: 0L)
+            )
             websiteDao.upsert(finalEntity)
+
+            recordSyncLog(
+                websiteId = resolvedId,
+                methodUsed = analysis.extractionStrategy.code,
+                status = resolvedSyncStatus,
+                added = diff.addedCount,
+                updated = diff.updatedCount,
+                removed = diff.removedCount,
+                totalItems = exactCount,
+                durationMs = durationMs,
+                diagnosticMessage = analysis.extractionStatusMessage.ifBlank {
+                    analysis.warningMessage ?: "تمت المزامنة بنجاح"
+                }
+            )
 
             schedulePeriodicSync()
             finalEntity
@@ -239,8 +293,10 @@ class WebsiteIntegrationRepository(
             throw e
         } catch (e: AccessRestrictedException) {
             val now = System.currentTimeMillis()
+            val durationMs = (now - startedMs).coerceAtLeast(1L)
             val fallbackName = customName?.trim()?.takeIf { it.isNotBlank() }
                 ?: canonicalBase.removePrefix("https://").removePrefix("http://")
+            val reason = e.message ?: "الموقع مقيّد الوصول"
             val restrictedEntity = (existing ?: WebsiteEntity(
                 id = websiteId,
                 name = fallbackName,
@@ -251,19 +307,44 @@ class WebsiteIntegrationRepository(
             )).copy(
                 connectionStatus = WebsiteConnectionStatus.RESTRICTED.code,
                 syncStatus = WebsiteSyncStatus.FAILED.code,
-                robotsAllowed = !e.message.orEmpty().contains("robots.txt", ignoreCase = true),
+                robotsAllowed = !reason.contains("robots.txt", ignoreCase = true),
+                embeddingAllowed = false,
+                embeddedModeActive = false,
+                extractionStatus = reason,
                 lastSyncedAt = now,
-                lastError = e.message
+                lastError = reason
             )
             websiteDao.upsert(restrictedEntity)
+            recordSyncLog(
+                websiteId = restrictedEntity.id,
+                methodUsed = restrictedEntity.extractionMethod,
+                status = WebsiteSyncStatus.FAILED,
+                totalItems = restrictedEntity.itemCount,
+                durationMs = durationMs,
+                diagnosticMessage = reason
+            )
             throw e
         } catch (e: Exception) {
+            val now = System.currentTimeMillis()
+            val durationMs = (now - startedMs).coerceAtLeast(1L)
+            val errMsg = e.message ?: "تعذر الاتصال بالموقع"
             if (existing != null) {
-                websiteDao.updateStatus(
-                    id = existing.id,
-                    connectionStatus = WebsiteConnectionStatus.ERROR.code,
-                    syncStatus = WebsiteSyncStatus.FAILED.code,
-                    error = e.message ?: "تعذر الاتصال بالموقع"
+                websiteDao.upsert(
+                    existing.copy(
+                        connectionStatus = WebsiteConnectionStatus.ERROR.code,
+                        syncStatus = WebsiteSyncStatus.FAILED.code,
+                        extractionStatus = "فشل الاتصال: $errMsg",
+                        lastSyncedAt = now,
+                        lastError = errMsg
+                    )
+                )
+                recordSyncLog(
+                    websiteId = existing.id,
+                    methodUsed = existing.extractionMethod,
+                    status = WebsiteSyncStatus.FAILED,
+                    totalItems = existing.itemCount,
+                    durationMs = durationMs,
+                    diagnosticMessage = errMsg
                 )
             }
             throw e
@@ -271,6 +352,7 @@ class WebsiteIntegrationRepository(
     }
 
     suspend fun syncWebsite(websiteId: String): SyncDiffReport = withContext(Dispatchers.IO) {
+        val startedMs = System.currentTimeMillis()
         val site = websiteDao.getById(websiteId)
             ?: throw IllegalArgumentException("الموقع غير موجود")
 
@@ -284,6 +366,7 @@ class WebsiteIntegrationRepository(
         try {
             val analysis = analyzer.analyzeWebsite(site.url)
             val now = System.currentTimeMillis()
+            val durationMs = (now - startedMs).coerceAtLeast(1L)
             val existingItems = itemDao.getForWebsiteOnce(site.id)
             val diff = WebsiteSyncDiffEngine.diff(
                 websiteId = site.id,
@@ -300,6 +383,14 @@ class WebsiteIntegrationRepository(
                 itemDao.deleteByIds(site.id, diff.idsToDelete)
             }
             val exactCount = itemDao.countForWebsite(site.id)
+            val embeddedActive = (analysis.embeddedModeRecommended || (site.embeddedModeActive && exactCount == 0)) &&
+                analysis.embeddingAllowed
+            val hasUsableOutcome = exactCount > 0 || embeddedActive
+            val resolvedSyncStatus = resolveHonestSyncStatus(
+                exactItemCount = exactCount,
+                embeddedActive = embeddedActive,
+                hasWarning = analysis.warningMessage != null
+            )
 
             websiteDao.upsert(
                 site.copy(
@@ -309,7 +400,7 @@ class WebsiteIntegrationRepository(
                     contentType = analysis.contentType.code,
                     extractionMethod = analysis.extractionStrategy.code,
                     connectionStatus = WebsiteConnectionStatus.CONNECTED.code,
-                    syncStatus = if (analysis.warningMessage == null) WebsiteSyncStatus.SUCCESS.code else WebsiteSyncStatus.PARTIAL.code,
+                    syncStatus = resolvedSyncStatus.code,
                     itemCount = exactCount,
                     categoriesJson = WebsiteJsonCodec.encodeCategories(analysis.categories),
                     feedUrl = analysis.feedUrl.orEmpty(),
@@ -317,24 +408,73 @@ class WebsiteIntegrationRepository(
                     nextPageUrl = analysis.nextPageUrl.orEmpty(),
                     robotsAllowed = analysis.robotsAllowed,
                     lastSyncedAt = now,
+                    lastSuccessfulSyncAt = if (hasUsableOutcome) now else site.lastSuccessfulSyncAt,
+                    embeddedModeActive = embeddedActive,
+                    embeddingAllowed = analysis.embeddingAllowed,
+                    extractionStatus = analysis.extractionStatusMessage,
+                    availableFeaturesJson = WebsiteJsonCodec.encodeStringList(analysis.availableFeatures),
                     lastError = analysis.warningMessage
                 )
             )
+            recordSyncLog(
+                websiteId = site.id,
+                methodUsed = analysis.extractionStrategy.code,
+                status = resolvedSyncStatus,
+                added = diff.addedCount,
+                updated = diff.updatedCount,
+                removed = diff.removedCount,
+                totalItems = exactCount,
+                durationMs = durationMs,
+                diagnosticMessage = analysis.extractionStatusMessage.ifBlank {
+                    analysis.warningMessage ?: "تمت المزامنة بنجاح"
+                }
+            )
             diff
         } catch (e: AccessRestrictedException) {
-            websiteDao.updateStatus(
-                id = site.id,
-                connectionStatus = WebsiteConnectionStatus.RESTRICTED.code,
-                syncStatus = WebsiteSyncStatus.FAILED.code,
-                error = e.message
+            val now = System.currentTimeMillis()
+            val durationMs = (now - startedMs).coerceAtLeast(1L)
+            val reason = e.message ?: "الموقع مقيّد الوصول"
+            websiteDao.upsert(
+                site.copy(
+                    connectionStatus = WebsiteConnectionStatus.RESTRICTED.code,
+                    syncStatus = WebsiteSyncStatus.FAILED.code,
+                    robotsAllowed = !reason.contains("robots.txt", ignoreCase = true),
+                    embeddingAllowed = false,
+                    embeddedModeActive = false,
+                    extractionStatus = reason,
+                    lastSyncedAt = now,
+                    lastError = reason
+                )
+            )
+            recordSyncLog(
+                websiteId = site.id,
+                methodUsed = site.extractionMethod,
+                status = WebsiteSyncStatus.FAILED,
+                totalItems = site.itemCount,
+                durationMs = durationMs,
+                diagnosticMessage = reason
             )
             throw e
         } catch (e: Exception) {
-            websiteDao.updateStatus(
-                id = site.id,
-                connectionStatus = WebsiteConnectionStatus.ERROR.code,
-                syncStatus = WebsiteSyncStatus.FAILED.code,
-                error = e.message ?: "تعذر الاتصال بالموقع أثناء المزامنة"
+            val now = System.currentTimeMillis()
+            val durationMs = (now - startedMs).coerceAtLeast(1L)
+            val errMsg = e.message ?: "تعذر الاتصال بالموقع أثناء المزامنة"
+            websiteDao.upsert(
+                site.copy(
+                    connectionStatus = WebsiteConnectionStatus.ERROR.code,
+                    syncStatus = WebsiteSyncStatus.FAILED.code,
+                    extractionStatus = "فشل الاتصال: $errMsg",
+                    lastSyncedAt = now,
+                    lastError = errMsg
+                )
+            )
+            recordSyncLog(
+                websiteId = site.id,
+                methodUsed = site.extractionMethod,
+                status = WebsiteSyncStatus.FAILED,
+                totalItems = site.itemCount,
+                durationMs = durationMs,
+                diagnosticMessage = errMsg
             )
             throw e
         }
@@ -346,7 +486,10 @@ class WebsiteIntegrationRepository(
         for (site in sites) {
             runCatching {
                 syncWebsite(site.id)
-                succeeded++
+                val updated = websiteDao.getById(site.id)
+                if (updated != null && (updated.itemCount > 0 || updated.embeddedModeActive)) {
+                    succeeded++
+                }
             }
         }
         succeeded
@@ -502,8 +645,54 @@ class WebsiteIntegrationRepository(
         )
     }
 
+    private suspend fun recordSyncLog(
+        websiteId: String,
+        methodUsed: String,
+        status: WebsiteSyncStatus,
+        added: Int = 0,
+        updated: Int = 0,
+        removed: Int = 0,
+        totalItems: Int = 0,
+        durationMs: Long = 0L,
+        diagnosticMessage: String
+    ) {
+        runCatching {
+            syncLogDao.insert(
+                WebsiteSyncLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    websiteId = websiteId,
+                    timestampMs = System.currentTimeMillis(),
+                    methodUsed = methodUsed,
+                    status = status.code,
+                    addedCount = added,
+                    updatedCount = updated,
+                    removedCount = removed,
+                    totalItems = totalItems,
+                    durationMs = durationMs,
+                    diagnosticMessage = diagnosticMessage.take(400)
+                )
+            )
+            syncLogDao.pruneOldForWebsite(websiteId)
+        }
+    }
+
     companion object {
         private const val UNIQUE_SYNC_WORK_NAME = "sonaflow_periodic_website_sync"
         private const val DETAIL_CACHE_TTL_MS = 6 * 60 * 60 * 1000L
+
+        /**
+         * Guarantees honest sync reporting: never marks SUCCESS when 0 usable items were
+         * extracted and Embedded Website Mode is not active.
+         */
+        fun resolveHonestSyncStatus(
+            exactItemCount: Int,
+            embeddedActive: Boolean,
+            hasWarning: Boolean
+        ): WebsiteSyncStatus = when {
+            exactItemCount > 0 && !hasWarning -> WebsiteSyncStatus.SUCCESS
+            exactItemCount > 0 -> WebsiteSyncStatus.PARTIAL
+            embeddedActive -> WebsiteSyncStatus.SUCCESS
+            else -> WebsiteSyncStatus.NO_CONTENT
+        }
     }
 }

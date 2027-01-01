@@ -22,7 +22,8 @@ object WebsiteTypeClassifier {
             WebsiteContentType.BLOG to 0,
             WebsiteContentType.MEDIA_VIDEO to 0,
             WebsiteContentType.SHOPPING to 0,
-            WebsiteContentType.EDUCATION to 0
+            WebsiteContentType.EDUCATION to 0,
+            WebsiteContentType.DOCUMENTATION to 0
         )
 
         // 1. Strongest signal: Schema.org JSON-LD @type declarations
@@ -35,7 +36,9 @@ object WebsiteTypeClassifier {
                     scores[WebsiteContentType.SHOPPING] = scores.getValue(WebsiteContentType.SHOPPING) + 12
                 t == "movie" || t == "tvseries" || t == "tvepisode" || t == "videoobject" || t == "broadcastevent" ->
                     scores[WebsiteContentType.MEDIA_VIDEO] = scores.getValue(WebsiteContentType.MEDIA_VIDEO) + 11
-                t == "course" || t == "learningresource" || t == "educationalorganization" || t == "scholarlyarticle" || t == "techarticle" ->
+                t == "techarticle" || t == "apireference" || t == "softwaresourcecode" ->
+                    scores[WebsiteContentType.DOCUMENTATION] = scores.getValue(WebsiteContentType.DOCUMENTATION) + 11
+                t == "course" || t == "learningresource" || t == "educationalorganization" || t == "scholarlyarticle" ->
                     scores[WebsiteContentType.EDUCATION] = scores.getValue(WebsiteContentType.EDUCATION) + 10
                 t == "blogposting" || t == "blog" || t == "article" ->
                     scores[WebsiteContentType.BLOG] = scores.getValue(WebsiteContentType.BLOG) + 6
@@ -85,18 +88,23 @@ object WebsiteTypeClassifier {
         val newsTerms = listOf("news", "breaking", "politics", "world", "economy", "headline", "journal", "bbc", "reuters", "أخبار", "عاجل", "سياسة", "اقتصاد", "صحيفة", "الجزيرة")
         val shopTerms = listOf("shop", "store", "cart", "buy", "price", "checkout", "deals", "catalog", "products", "متجر", "تسوق", "منتجات", "سلة", "شراء", "عروض")
         val mediaTerms = listOf("movie", "movies", "cinema", "film", "series", "episode", "season", "watch", "trailer", "video", "archive.org", "أفلام", "مسلسلات", "حلقات", "سينما", "فيديو", "مشاهدة")
-        val eduTerms = listOf("wiki", "wikipedia", "encyclopedia", "docs", "documentation", "tutorial", "course", "learn", "academy", "university", "lesson", "reference", "mdn", "تعليم", "دورات", "دروس", "موسوعة", "أكاديمية", "شرح")
+        val eduTerms = listOf("wiki", "wikipedia", "encyclopedia", "tutorial", "course", "learn", "academy", "university", "lesson", "تعليم", "دورات", "دروس", "موسوعة", "أكاديمية", "شرح")
+        val docsTerms = listOf("docs", "documentation", "reference", "api", "sdk", "manual", "developer", "mdn", "readthedocs", "guide", "specification", "توثيق", "مرجع", "دليل المطور")
         val blogTerms = listOf("blog", "essay", "medium", "substack", "dev.to", "wordpress", "posts", "opinion", "مدونة", "مقالات", "مقال")
 
         scores[WebsiteContentType.NEWS] = scores.getValue(WebsiteContentType.NEWS) + countMatches(corpus, newsTerms) * 3
         scores[WebsiteContentType.SHOPPING] = scores.getValue(WebsiteContentType.SHOPPING) + countMatches(corpus, shopTerms) * 3
         scores[WebsiteContentType.MEDIA_VIDEO] = scores.getValue(WebsiteContentType.MEDIA_VIDEO) + countMatches(corpus, mediaTerms) * 3
         scores[WebsiteContentType.EDUCATION] = scores.getValue(WebsiteContentType.EDUCATION) + countMatches(corpus, eduTerms) * 4
+        scores[WebsiteContentType.DOCUMENTATION] = scores.getValue(WebsiteContentType.DOCUMENTATION) + countMatches(corpus, docsTerms) * 4
         scores[WebsiteContentType.BLOG] = scores.getValue(WebsiteContentType.BLOG) + countMatches(corpus, blogTerms) * 3
 
         val lowerUrl = url.lowercase(Locale.US)
-        if (lowerUrl.contains(".edu") || lowerUrl.contains("wikipedia.org") || lowerUrl.contains("/docs")) {
+        if (lowerUrl.contains(".edu") || lowerUrl.contains("wikipedia.org")) {
             scores[WebsiteContentType.EDUCATION] = scores.getValue(WebsiteContentType.EDUCATION) + 6
+        }
+        if (lowerUrl.contains("docs.") || lowerUrl.contains("/docs") || lowerUrl.contains("developer.") || lowerUrl.contains("readthedocs")) {
+            scores[WebsiteContentType.DOCUMENTATION] = scores.getValue(WebsiteContentType.DOCUMENTATION) + 8
         }
 
         val winner = scores.maxByOrNull { it.value }

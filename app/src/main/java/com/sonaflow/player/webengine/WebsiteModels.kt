@@ -11,9 +11,10 @@ enum class WebsiteContentType(
 ) {
     NEWS("NEWS", "أخبار", "قسم الأخبار", "📰"),
     BLOG("BLOG", "مدونة ومقالات", "قسم المقالات", "✍️"),
-    MEDIA_VIDEO("MEDIA_VIDEO", "أفلام وفيديو", "قسم الأفلام والفيديو", "🎬"),
+    MEDIA_VIDEO("MEDIA_VIDEO", "وسائط وفيديو", "قسم الوسائط والفيديو", "🎬"),
     SHOPPING("SHOPPING", "متجر ومنتجات", "قسم المنتجات", "🛍️"),
     EDUCATION("EDUCATION", "تعليمي ومعرفي", "قسم التعليم", "🎓"),
+    DOCUMENTATION("DOCUMENTATION", "التوثيق والمراجع", "قسم التوثيق", "📚"),
     GENERAL("GENERAL", "محتوى متنوع", "قسم المحتوى", "🌐");
 
     val prefersGridLayout: Boolean
@@ -49,6 +50,7 @@ enum class WebsiteSyncStatus(
     SYNCING("SYNCING", "جاري التحديث..."),
     SUCCESS("SUCCESS", "محدّث"),
     PARTIAL("PARTIAL", "تحديث جزئي"),
+    NO_CONTENT("NO_CONTENT", "بدون محتوى مستخرج"),
     FAILED("FAILED", "فشلت المزامنة");
 
     companion object {
@@ -63,8 +65,11 @@ enum class ExtractionStrategy(
 ) {
     WORDPRESS_API("WORDPRESS_API", "WordPress REST API"),
     RSS_ATOM("RSS_ATOM", "RSS / Atom Feed"),
+    XML_SITEMAP("XML_SITEMAP", "XML Sitemap"),
     JSON_LD("JSON_LD", "Schema.org JSON-LD"),
     SEMANTIC_HTML("SEMANTIC_HTML", "Semantic HTML"),
+    JS_RENDERED("JS_RENDERED", "معالجة JavaScript"),
+    EMBEDDED_BROWSER("EMBEDDED_BROWSER", "التصفح المدمج"),
     HYBRID("HYBRID", "تحليل هجين متعدد المصادر");
 
     companion object {
@@ -116,6 +121,10 @@ data class WebsiteAnalysisResult(
     val apiBaseUrl: String? = null,
     val nextPageUrl: String? = null,
     val robotsAllowed: Boolean = true,
+    val embeddingAllowed: Boolean = false,
+    val embeddedModeRecommended: Boolean = false,
+    val extractionStatusMessage: String = "",
+    val availableFeatures: List<String> = emptyList(),
     val warningMessage: String? = null
 )
 
@@ -137,6 +146,25 @@ data class WebsiteDetailResult(
 )
 
 object WebsiteJsonCodec {
+    fun encodeStringList(values: List<String>): String {
+        val arr = JSONArray()
+        values.forEach { if (it.isNotBlank()) arr.put(it) }
+        return arr.toString()
+    }
+
+    fun decodeStringList(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun encodeCategories(categories: List<WebsiteCategoryLink>): String {
         val arr = JSONArray()
         categories.forEach { cat ->

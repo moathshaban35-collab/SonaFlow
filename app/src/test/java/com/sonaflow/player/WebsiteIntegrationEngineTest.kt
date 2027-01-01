@@ -1,15 +1,26 @@
 package com.sonaflow.player
 
+import com.sonaflow.player.webengine.AccessCheckResult
+import com.sonaflow.player.webengine.AccessRestrictedException
 import com.sonaflow.player.webengine.AccessRestrictionDetector
+import com.sonaflow.player.webengine.DynamicWebsiteAnalyzer
+import com.sonaflow.player.webengine.EmbeddingPolicyChecker
 import com.sonaflow.player.webengine.ExtractedWebsiteItem
+import com.sonaflow.player.webengine.ExtractionStrategy
 import com.sonaflow.player.webengine.HtmlContentExtractor
+import com.sonaflow.player.webengine.JsDomRenderer
 import com.sonaflow.player.webengine.RobotsPolicy
 import com.sonaflow.player.webengine.RssAtomParser
+import com.sonaflow.player.webengine.SafeHttpResponse
+import com.sonaflow.player.webengine.SitemapParser
 import com.sonaflow.player.webengine.UnsafeUrlException
 import com.sonaflow.player.webengine.UrlSecurityValidator
 import com.sonaflow.player.webengine.WebsiteContentType
+import com.sonaflow.player.webengine.WebsiteIntegrationRepository
 import com.sonaflow.player.webengine.WebsiteSyncDiffEngine
+import com.sonaflow.player.webengine.WebsiteSyncStatus
 import com.sonaflow.player.webengine.WebsiteTypeClassifier
+import kotlinx.coroutines.runBlocking
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -357,5 +368,247 @@ class WebsiteIntegrationEngineTest {
         assertNotNull(updatedA)
         assertEquals("Full cached article body A", updatedA?.fullContent)
         assertTrue(updatedA?.isDetailFetched == true)
+    }
+
+    // ==================== 7. XML SITEMAP PARSING ====================
+
+    @Test
+    fun sitemapParser_parsesUrlSetAndSitemapIndexAndSkipsUtilityPaths() {
+        val sitemapIndexXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+              <sitemap>
+                <loc>https://docs.example.org/sitemap-older.xml</loc>
+                <lastmod>2026-01-01T00:00:00Z</lastmod>
+              </sitemap>
+              <sitemap>
+                <loc>https://docs.example.org/sitemap-latest.xml</loc>
+                <lastmod>2026-12-30T10:00:00Z</lastmod>
+              </sitemap>
+              <sitemap>
+                <loc>http://127.0.0.1/evil.xml</loc>
+              </sitemap>
+            </sitemapindex>
+        """.trimIndent()
+
+        assertTrue(SitemapParser.looksLikeSitemap("application/xml", sitemapIndexXml))
+        val children = SitemapParser.parseSitemapIndex(sitemapIndexXml, "https://docs.example.org")
+        assertEquals(2, children.size)
+        assertEquals("https://docs.example.org/sitemap-latest.xml", children.first())
+
+        val urlSetXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+                    xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
+                    xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+              <url>
+                <loc>https://docs.example.org/guides/getting-started-with-kotlin.html</loc>
+                <lastmod>2026-12-31T08:00:00Z</lastmod>
+                <image:image><image:loc>https://docs.example.org/img/kotlin.png</image:loc></image:image>
+              </url>
+              <url>
+                <loc>https://docs.example.org/api/coroutines-guide</loc>
+                <news:news><news:title>Coroutines Reference Guide</news:title></news:news>
+                <lastmod>2026-12-29T08:00:00Z</lastmod>
+              </url>
+              <url>
+                <loc>https://docs.example.org/login</loc>
+              </url>
+              <url>
+                <loc>https://docs.example.org/assets/banner.png</loc>
+              </url>
+            </urlset>
+        """.trimIndent()
+
+        val entries = SitemapParser.parseUrlSet(urlSetXml, "https://docs.example.org")
+        assertEquals(2, entries.size)
+        assertEquals("Getting started with kotlin", entries[0].title)
+        assertEquals("Guides", entries[0].category)
+        assertEquals("https://docs.example.org/img/kotlin.png", entries[0].imageUrl)
+        assertEquals("Coroutines Reference Guide", entries[1].title)
+        assertEquals("Api", entries[1].category)
+    }
+
+    // ==================== 8. EMBEDDING POLICY & DOCUMENTATION CLASSIFICATION ====================
+
+    @Test
+    fun embeddingPolicyChecker_respectsXFrameOptionsCspAndRestrictions() {
+        val okCheck = AccessCheckResult(isAllowed = true)
+        val openResp = SafeHttpResponse(
+            finalUrl = "https://open.example.org",
+            statusCode = 200,
+            contentType = "text/html",
+            body = "<html><body>Hello</body></html>",
+            headers = emptyMap()
+        )
+        assertTrue(EmbeddingPolicyChecker.evaluate(openResp, okCheck).allowed)
+
+        val denyXfo = openResp.copy(headers = mapOf("x-frame-options" to "DENY"))
+        assertFalse(EmbeddingPolicyChecker.evaluate(denyXfo, okCheck).allowed)
+
+        val sameOriginXfo = openResp.copy(headers = mapOf("x-frame-options" to "SAMEORIGIN"))
+        assertFalse(EmbeddingPolicyChecker.evaluate(sameOriginXfo, okCheck).allowed)
+
+        val restrictiveCsp = openResp.copy(
+            headers = mapOf("content-security-policy" to "default-src 'self'; frame-ancestors 'none'")
+        )
+        assertFalse(EmbeddingPolicyChecker.evaluate(restrictiveCsp, okCheck).allowed)
+
+        val openCsp = openResp.copy(
+            headers = mapOf("content-security-policy" to "default-src 'self'; frame-ancestors *")
+        )
+        assertTrue(EmbeddingPolicyChecker.evaluate(openCsp, okCheck).allowed)
+
+        val restrictedCheck = AccessCheckResult(isAllowed = false, isRestricted = true, reason = "CAPTCHA")
+        assertFalse(EmbeddingPolicyChecker.evaluate(openResp, restrictedCheck).allowed)
+    }
+
+    @Test
+    fun websiteTypeClassifier_classifiesDeveloperAndReferenceDocumentationSites() {
+        val docsType = WebsiteTypeClassifier.classify(
+            url = "https://docs.python.org/3/",
+            siteName = "Python 3 Documentation",
+            description = "Official Python library reference, tutorial, and API documentation",
+            ogType = "website",
+            schemaTypes = setOf("TechArticle"),
+            categories = emptyList(),
+            items = emptyList()
+        )
+        assertEquals(WebsiteContentType.DOCUMENTATION, docsType)
+        assertFalse(docsType.prefersGridLayout)
+    }
+
+    // ==================== 9. MULTI-METHOD FALLBACK: PERMITTED JS SPA & EMBEDDED MODE ====================
+
+    @Test
+    fun dynamicWebsiteAnalyzer_rendersPermittedPublicSpaAndAbortsOnPostRenderCaptcha() = runBlocking {
+        val spaShellHtml = """
+            <html>
+            <head><title>Open Public SPA</title></head>
+            <body>
+              <div id="root"></div>
+              <script src="/a.js"></script><script src="/b.js"></script>
+              <script src="/c.js"></script><script src="/d.js"></script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val hydratedHtml = """
+            <html>
+            <head><title>Open Public SPA</title></head>
+            <body>
+              <main>
+                <article>
+                  <h2><a href="https://spa.example.org/docs/quickstart">Quickstart SDK Guide</a></h2>
+                  <p>Learn how to configure and run the open-source library in minutes.</p>
+                </article>
+                <article>
+                  <h2><a href="https://spa.example.org/docs/api-reference">API Reference Overview</a></h2>
+                  <p>Complete method reference for core modules and structured builders.</p>
+                </article>
+              </main>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val fakeRenderer = object : JsDomRenderer {
+            override suspend fun renderHtml(url: String): String = hydratedHtml
+        }
+        val analyzer = DynamicWebsiteAnalyzer(jsRenderer = fakeRenderer)
+        val resp = SafeHttpResponse(
+            finalUrl = "https://spa.example.org/",
+            statusCode = 200,
+            contentType = "text/html",
+            body = spaShellHtml,
+            headers = emptyMap()
+        )
+
+        val result = analyzer.analyzeFetchedResponse(
+            validatedUrl = "https://spa.example.org/",
+            response = resp,
+            robotsPolicy = RobotsPolicy.ALLOW_ALL,
+            allowNetworkEnrichment = false
+        )
+        assertEquals(ExtractionStrategy.JS_RENDERED, result.extractionStrategy)
+        assertEquals(2, result.items.size)
+        assertTrue(result.embeddingAllowed)
+        assertFalse(result.embeddedModeRecommended)
+
+        // Now verify post-render CAPTCHA triggers immediate abort (never bypasses)
+        val captchaRenderer = object : JsDomRenderer {
+            override suspend fun renderHtml(url: String): String =
+                "<html><title>Just a moment...</title><div class='cf-turnstile'>Verify you are human</div></html>"
+        }
+        val restrictedAnalyzer = DynamicWebsiteAnalyzer(jsRenderer = captchaRenderer)
+        try {
+            restrictedAnalyzer.analyzeFetchedResponse(
+                validatedUrl = "https://spa.example.org/",
+                response = resp,
+                robotsPolicy = RobotsPolicy.ALLOW_ALL,
+                allowNetworkEnrichment = false
+            )
+            fail("Expected AccessRestrictedException when post-render DOM contains CAPTCHA")
+        } catch (_: AccessRestrictedException) {
+            // Expected compliance abort
+        }
+    }
+
+    @Test
+    fun dynamicWebsiteAnalyzer_activatesEmbeddedFallbackOnlyWhenPermittedAndHonestSyncStatus() = runBlocking {
+        val emptySpaHtml = """
+            <html>
+            <head><title>Dynamic App</title></head>
+            <body><div id="app"></div><script src="/bundle.js"></script><script src="/v.js"></script><script src="/c.js"></script><script src="/d.js"></script></body>
+            </html>
+        """.trimIndent()
+
+        val analyzer = DynamicWebsiteAnalyzer(jsRenderer = null)
+
+        // Case 1: Embedding allowed (no X-Frame-Options/CSP restriction) -> recommends EMBEDDED_BROWSER
+        val openResp = SafeHttpResponse(
+            finalUrl = "https://app.example.org/",
+            statusCode = 200,
+            contentType = "text/html",
+            body = emptySpaHtml,
+            headers = emptyMap()
+        )
+        val embeddedResult = analyzer.analyzeFetchedResponse(
+            validatedUrl = "https://app.example.org/",
+            response = openResp,
+            robotsPolicy = RobotsPolicy.ALLOW_ALL,
+            allowNetworkEnrichment = false
+        )
+        assertTrue(embeddedResult.items.isEmpty())
+        assertTrue(embeddedResult.embeddingAllowed)
+        assertTrue(embeddedResult.embeddedModeRecommended)
+        assertEquals(ExtractionStrategy.EMBEDDED_BROWSER, embeddedResult.extractionStrategy)
+        assertEquals(
+            WebsiteSyncStatus.SUCCESS,
+            WebsiteIntegrationRepository.resolveHonestSyncStatus(
+                exactItemCount = 0,
+                embeddedActive = true,
+                hasWarning = true
+            )
+        )
+
+        // Case 2: Embedding forbidden via X-Frame-Options: DENY -> refuses embedded fallback & reports NO_CONTENT
+        val blockedEmbedResp = openResp.copy(headers = mapOf("x-frame-options" to "DENY"))
+        val blockedResult = analyzer.analyzeFetchedResponse(
+            validatedUrl = "https://app.example.org/",
+            response = blockedEmbedResp,
+            robotsPolicy = RobotsPolicy.ALLOW_ALL,
+            allowNetworkEnrichment = false
+        )
+        assertTrue(blockedResult.items.isEmpty())
+        assertFalse(blockedResult.embeddingAllowed)
+        assertFalse(blockedResult.embeddedModeRecommended)
+        assertEquals(
+            WebsiteSyncStatus.NO_CONTENT,
+            WebsiteIntegrationRepository.resolveHonestSyncStatus(
+                exactItemCount = 0,
+                embeddedActive = false,
+                hasWarning = true
+            )
+        )
     }
 }

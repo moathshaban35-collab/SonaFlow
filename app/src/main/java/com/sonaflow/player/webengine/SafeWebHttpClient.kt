@@ -15,7 +15,8 @@ data class SafeHttpResponse(
     val finalUrl: String,
     val statusCode: Int,
     val contentType: String,
-    val body: String
+    val body: String,
+    val headers: Map<String, String> = emptyMap()
 )
 
 class AccessRestrictedException(message: String) : IOException(message)
@@ -25,7 +26,7 @@ class AccessRestrictedException(message: String) : IOException(message)
  * - Enforces SSRF protection at BOTH URL validation AND OkHttp DNS resolution time.
  * - Disables automatic redirects and manually re-validates every redirect Location (max 5 hops).
  * - Caps response body size to prevent OOM from oversized payloads.
- * - Respects robots.txt before fetching content URLs.
+ * - Respects robots.txt before fetching content URLs with accurate error diagnostics.
  */
 class SafeWebHttpClient {
 
@@ -53,8 +54,11 @@ class SafeWebHttpClient {
     ): SafeHttpResponse = withContext(Dispatchers.IO) {
         var currentUrl = UrlSecurityValidator.normalizeAndValidateSyntax(rawUrl)
 
-        if (checkRobots && !robotsChecker.isUrlAllowed(currentUrl)) {
-            throw AccessRestrictedException("يمنع ملف robots.txt الخاص بالموقع الفهرسة التلقائية لهذا المسار")
+        if (checkRobots) {
+            val eval = robotsChecker.evaluateUrl(currentUrl)
+            if (!eval.allowed) {
+                throw AccessRestrictedException(eval.reason ?: "يمنع ملف robots.txt الفهرسة التلقائية لهذا المسار")
+            }
         }
 
         for (hop in 0..MAX_REDIRECTS) {
@@ -79,19 +83,29 @@ class SafeWebHttpClient {
                         throw UnsafeUrlException("رابط إعادة التوجيه غير صالح")
                     }
                     currentUrl = UrlSecurityValidator.normalizeAndValidateSyntax(resolvedTarget)
-                    if (checkRobots && !robotsChecker.isUrlAllowed(currentUrl)) {
-                        throw AccessRestrictedException("تم التوجيه إلى مسار ممنوع في ملف robots.txt")
+                    if (checkRobots) {
+                        val eval = robotsChecker.evaluateUrl(currentUrl)
+                        if (!eval.allowed) {
+                            throw AccessRestrictedException(eval.reason ?: "تم التوجيه إلى مسار ممنوع في robots.txt")
+                        }
                     }
                     return@use
                 }
 
                 val contentType = response.header("Content-Type").orEmpty()
+                val headerMap = linkedMapOf<String, String>()
+                for (i in 0 until response.headers.size) {
+                    val name = response.headers.name(i).lowercase(java.util.Locale.US)
+                    val value = response.headers.value(i)
+                    headerMap[name] = if (headerMap.containsKey(name)) "${headerMap[name]}; $value" else value
+                }
                 val body = readBoundedBody(response.body)
                 return@withContext SafeHttpResponse(
                     finalUrl = currentUrl,
                     statusCode = code,
                     contentType = contentType,
-                    body = body
+                    body = body,
+                    headers = headerMap
                 )
             }
         }
@@ -118,7 +132,7 @@ class SafeWebHttpClient {
 
     companion object {
         const val USER_AGENT =
-            "SonaFlowReader/2.2 (+https://github.com/moathshaban35-collab/SonaFlow; Android)"
+            "SonaFlowReader/2.3 (+https://github.com/moathshaban35-collab/SonaFlow; Android)"
         private const val DEFAULT_ACCEPT =
             "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.5"
         private const val MAX_REDIRECTS = 5

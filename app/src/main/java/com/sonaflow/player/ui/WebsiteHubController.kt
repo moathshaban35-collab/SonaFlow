@@ -1,16 +1,24 @@
 package com.sonaflow.player.ui
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -23,14 +31,17 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import coil.size.Scale
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.card.MaterialCardView
 import com.sonaflow.player.R
 import com.sonaflow.player.data.db.WebsiteEntity
 import com.sonaflow.player.data.db.WebsiteItemEntity
+import com.sonaflow.player.data.db.WebsiteSyncLogEntity
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.TrackItem
 import com.sonaflow.player.databinding.DialogEditWebsiteBinding
 import com.sonaflow.player.databinding.LayoutWebsitesHubBinding
+import com.sonaflow.player.databinding.SheetSyncLogsBinding
 import com.sonaflow.player.ui.adapters.ConnectedWebsitesAdapter
 import com.sonaflow.player.ui.adapters.WebsiteItemsAdapter
 import com.sonaflow.player.ui.adapters.WebsiteSectionRow
@@ -41,18 +52,22 @@ import com.sonaflow.player.webengine.WebsiteContentType
 import com.sonaflow.player.webengine.WebsiteDetailResult
 import com.sonaflow.player.webengine.WebsiteIntegrationRepository
 import com.sonaflow.player.webengine.WebsiteJsonCodec
+import com.sonaflow.player.webengine.WebsiteSyncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
  * Self-contained UI controller for the Dynamic Website Integration System:
- * - View 1: Add Website + Management Dashboard
+ * - View 1: Add Website + Management Dashboard (with actionable diagnostics & Sync Logs)
  * - View 2: Auto-Generated Dedicated Website Section (Adaptive Grid/List, Categories, Search, Pagination)
  * - View 3: Native Content Detail Page (Full Body, Gallery, Authorized Media Playback, Internal Link Stack)
+ * - View 4: Embedded Website Mode (Sandboxed in-app browser fallback with SSRF guard for embedding-permitted sites)
  */
 class WebsiteHubController(
     private val context: Context,
@@ -63,7 +78,7 @@ class WebsiteHubController(
     private val onPlayYouTubeUrl: (String) -> Unit,
     private val onWebsiteCountChanged: (Int) -> Unit
 ) {
-    private enum class HubMode { CLOSED, DASHBOARD, SECTION, DETAIL }
+    private enum class HubMode { CLOSED, DASHBOARD, SECTION, DETAIL, EMBEDDED }
 
     private var mode: HubMode = HubMode.CLOSED
     private var websitesList: List<WebsiteEntity> = emptyList()
@@ -73,10 +88,12 @@ class WebsiteHubController(
     private var activeCategoryNextUrl: String? = null
     private var currentSearchQuery: String = ""
     private var isLoadingMorePage = false
+    private var embeddedLaunchedFromSection = false
 
     private val detailBackStack = ArrayDeque<Pair<String, String>>() // (url, fallbackTitle)
     private var activeDetailUrl: String = ""
     private var activeDetailTitle: String = ""
+    private var currentEmbeddedUrl: String = ""
 
     private var observeWebsitesJob: Job? = null
     private var observeItemsJob: Job? = null
@@ -94,19 +111,23 @@ class WebsiteHubController(
         setupDashboard()
         setupSectionView()
         setupDetailView()
+        setupEmbeddedView()
         observeWebsites()
     }
 
     fun openDashboard() {
+        pauseEmbeddedWebViewIfActive()
         mode = HubMode.DASHBOARD
         binding.root.isVisible = true
         binding.websitesDashboardView.isVisible = true
         binding.websiteSectionView.isVisible = false
         binding.websiteDetailView.isVisible = false
+        binding.websiteEmbeddedView.isVisible = false
     }
 
     fun close() {
         if (mode == HubMode.CLOSED) return
+        pauseEmbeddedWebViewIfActive()
         mode = HubMode.CLOSED
         observeItemsJob?.cancel()
         pageLoadJob?.cancel()
@@ -118,6 +139,20 @@ class WebsiteHubController(
     fun handleBackPressed(): Boolean {
         return when (mode) {
             HubMode.CLOSED -> false
+            HubMode.EMBEDDED -> {
+                if (binding.webViewEmbedded.canGoBack()) {
+                    binding.webViewEmbedded.goBack()
+                } else {
+                    val site = activeWebsite
+                    pauseEmbeddedWebViewIfActive()
+                    if (embeddedLaunchedFromSection && site != null && site.itemCount > 0) {
+                        showSectionViewOnly()
+                    } else {
+                        openDashboard()
+                    }
+                }
+                true
+            }
             HubMode.DETAIL -> {
                 if (detailBackStack.isNotEmpty()) {
                     val (prevUrl, prevTitle) = detailBackStack.removeLast()
@@ -145,14 +180,30 @@ class WebsiteHubController(
         syncJob?.cancel()
         pageLoadJob?.cancel()
         detailLoadJob?.cancel()
+        runCatching {
+            binding.webViewEmbedded.stopLoading()
+            binding.webViewEmbedded.loadUrl("about:blank")
+            binding.webViewEmbedded.clearHistory()
+            binding.webViewEmbedded.destroy()
+        }
+    }
+
+    private fun pauseEmbeddedWebViewIfActive() {
+        if (mode == HubMode.EMBEDDED) {
+            runCatching {
+                binding.webViewEmbedded.stopLoading()
+                binding.webViewEmbedded.onPause()
+            }
+        }
     }
 
     // ==================== DASHBOARD & ADD WEBSITE ====================
 
     private fun setupDashboard() {
         dashboardAdapter = ConnectedWebsitesAdapter(
-            onOpenSection = { site -> openWebsiteSection(site) },
+            onOpenSection = { site -> openWebsiteEntry(site) },
             onSync = { site -> triggerSyncWebsite(site) },
+            onViewLogs = { site -> showSyncLogsSheet(site) },
             onEdit = { site -> showEditWebsiteDialog(site) },
             onDelete = { site -> confirmDeleteWebsite(site) }
         )
@@ -212,7 +263,7 @@ class WebsiteHubController(
                 binding.rvConnectedWebsites.isVisible = list.isNotEmpty()
                 onWebsiteCountChanged(list.size)
 
-                // Keep active open section header in sync when background/manual sync updates metadata
+                // Keep active open section / embedded view in sync when background/manual sync updates metadata
                 activeWebsite?.let { active ->
                     val fresh = list.firstOrNull { it.id == active.id }
                     if (fresh != null) {
@@ -220,8 +271,11 @@ class WebsiteHubController(
                         if (mode == HubMode.SECTION) {
                             renderSectionHeader(fresh)
                             renderSectionCategories(fresh)
+                        } else if (mode == HubMode.EMBEDDED) {
+                            binding.tvEmbeddedTitle.text = fresh.name
+                            binding.btnEmbeddedSwitchStructured.isVisible = fresh.itemCount > 0
                         }
-                    } else if (mode == HubMode.SECTION || mode == HubMode.DETAIL) {
+                    } else if (mode == HubMode.SECTION || mode == HubMode.DETAIL || mode == HubMode.EMBEDDED) {
                         openDashboard()
                     }
                 }
@@ -255,12 +309,16 @@ class WebsiteHubController(
                 )
                 binding.etWebsiteUrl.setText("")
                 val type = WebsiteContentType.fromCode(createdSite.contentType)
-                Toast.makeText(
-                    context,
-                    "تم إنشاء ${type.sectionTitle} لـ ${createdSite.name} (${createdSite.itemCount} عنصر)",
-                    Toast.LENGTH_LONG
-                ).show()
-                openWebsiteSection(createdSite)
+                val toastMsg = when {
+                    createdSite.itemCount > 0 ->
+                        "تم إنشاء ${type.sectionTitle} لـ ${createdSite.name} (${createdSite.itemCount} عنصر)"
+                    createdSite.embeddedModeActive && createdSite.embeddingAllowed ->
+                        "تم تفعيل وضع التصفح المدمج الآمن لـ ${createdSite.name}"
+                    else ->
+                        createdSite.extractionStatus.ifBlank { "تم حفظ ${createdSite.name} بدون عناصر منظمة" }
+                }
+                Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
+                openWebsiteEntry(createdSite)
             } catch (e: Exception) {
                 Toast.makeText(
                     context,
@@ -275,15 +333,29 @@ class WebsiteHubController(
         }
     }
 
+    private fun openWebsiteEntry(site: WebsiteEntity) {
+        if (site.embeddedModeActive && site.embeddingAllowed && site.itemCount == 0) {
+            openEmbeddedMode(site, launchedFromSection = false)
+        } else {
+            openWebsiteSection(site)
+        }
+    }
+
     private fun triggerSyncWebsite(site: WebsiteEntity) {
         syncJob?.cancel()
         syncJob = scope.launch {
             try {
                 val diff = repository.syncWebsite(site.id)
-                val msg = if (diff.addedCount > 0 || diff.updatedCount > 0 || diff.removedCount > 0) {
-                    "تم التحديث: +${diff.addedCount} جديد • ${diff.updatedCount} محدّث"
-                } else {
-                    "المحتوى محدّث بالفعل (${site.name})"
+                val fresh = repository.getWebsiteById(site.id)
+                val msg = when {
+                    fresh != null && fresh.itemCount == 0 && fresh.embeddedModeActive ->
+                        "وضع التصفح المدمج جاهز لـ ${fresh.name}"
+                    fresh != null && fresh.itemCount == 0 ->
+                        fresh.extractionStatus.ifBlank { "لم يتم استخراج عناصر جديدة (${site.name})" }
+                    diff.addedCount > 0 || diff.updatedCount > 0 || diff.removedCount > 0 ->
+                        "تم التحديث: +${diff.addedCount} جديد • ${diff.updatedCount} محدّث"
+                    else ->
+                        "المحتوى محدّث بالفعل (${site.name})"
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
@@ -294,8 +366,106 @@ class WebsiteHubController(
         }
     }
 
+    private fun showSyncLogsSheet(site: WebsiteEntity) {
+        val sheetBinding = SheetSyncLogsBinding.inflate(LayoutInflater.from(context))
+        val dialog = BottomSheetDialog(context)
+        dialog.setContentView(sheetBinding.root)
+
+        sheetBinding.tvSyncLogsTitle.text = context.getString(R.string.websites_sync_logs_title)
+        sheetBinding.tvSyncLogsSubtitle.text = "${site.name} • ${site.canonicalBaseUrl}"
+        sheetBinding.btnCloseSyncLogs.setOnClickListener { dialog.dismiss() }
+
+        scope.launch {
+            val logs = repository.getSyncLogs(site.id)
+            sheetBinding.syncLogsContainer.removeAllViews()
+            sheetBinding.tvSyncLogsEmpty.isVisible = logs.isEmpty()
+
+            val fmt = SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.US)
+            for (log in logs) {
+                sheetBinding.syncLogsContainer.addView(buildSyncLogRow(log, fmt))
+            }
+        }
+        dialog.show()
+    }
+
+    private fun buildSyncLogRow(log: WebsiteSyncLogEntity, fmt: SimpleDateFormat): View {
+        val syncStatus = WebsiteSyncStatus.fromCode(log.status)
+        val strategy = ExtractionStrategy.fromCode(log.methodUsed)
+        val statusColor = ContextCompat.getColor(
+            context,
+            when (syncStatus) {
+                WebsiteSyncStatus.SUCCESS -> R.color.status_success
+                WebsiteSyncStatus.PARTIAL, WebsiteSyncStatus.NO_CONTENT -> R.color.status_offline
+                WebsiteSyncStatus.FAILED -> R.color.status_error
+                else -> R.color.text_secondary
+            }
+        )
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_espresso_card)
+            setPadding(dpToPx(12), dpToPx(10), dpToPx(12), dpToPx(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dpToPx(8) }
+        }
+
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val statusTv = TextView(context).apply {
+            text = "${syncStatus.arabicLabel} • ${strategy.arabicLabel}"
+            setTextColor(statusColor)
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val timeTv = TextView(context).apply {
+            text = "${fmt.format(Date(log.timestampMs))} (${log.durationMs}ms)"
+            setTextColor(ContextCompat.getColor(context, R.color.text_muted))
+            textSize = 10.5f
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        topRow.addView(statusTv)
+        topRow.addView(timeTv)
+        card.addView(topRow)
+
+        val countsTv = TextView(context).apply {
+            text = "الإجمالي: ${log.totalItems} • +${log.addedCount} جديد • ~${log.updatedCount} محدّث • -${log.removedCount} محذوف"
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dpToPx(4) }
+        }
+        card.addView(countsTv)
+
+        if (log.diagnosticMessage.isNotBlank()) {
+            val diagTv = TextView(context).apply {
+                text = log.diagnosticMessage
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                textSize = 11.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dpToPx(4) }
+            }
+            card.addView(diagTv)
+        }
+
+        return card
+    }
+
     private fun showEditWebsiteDialog(site: WebsiteEntity) {
-        val dlgBinding = DialogEditWebsiteBinding.inflate(android.view.LayoutInflater.from(context))
+        val dlgBinding = DialogEditWebsiteBinding.inflate(LayoutInflater.from(context))
         dlgBinding.etEditWebsiteName.setText(site.name)
         dlgBinding.etEditWebsiteUrl.setText(site.url)
 
@@ -349,6 +519,15 @@ class WebsiteHubController(
         binding.rvSectionItems.setItemViewCacheSize(16)
 
         binding.btnSectionBack.setOnClickListener { openDashboard() }
+        binding.btnSectionEmbeddedToggle.setOnClickListener {
+            activeWebsite?.let { site ->
+                if (site.embeddingAllowed) {
+                    openEmbeddedMode(site, launchedFromSection = true)
+                } else {
+                    Toast.makeText(context, "هذا الموقع لا يسمح بالتصفح المدمج", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         binding.btnSectionSync.setOnClickListener {
             activeWebsite?.let {
                 binding.sectionSwipeRefresh.isRefreshing = true
@@ -423,6 +602,7 @@ class WebsiteHubController(
     }
 
     private fun openWebsiteSection(site: WebsiteEntity) {
+        pauseEmbeddedWebViewIfActive()
         activeWebsite = site
         selectedCategoryName = null
         activeCategoryNextUrl = null
@@ -461,11 +641,13 @@ class WebsiteHubController(
     }
 
     private fun showSectionViewOnly() {
+        pauseEmbeddedWebViewIfActive()
         mode = HubMode.SECTION
         binding.root.isVisible = true
         binding.websitesDashboardView.isVisible = false
         binding.websiteSectionView.isVisible = true
         binding.websiteDetailView.isVisible = false
+        binding.websiteEmbeddedView.isVisible = false
     }
 
     private fun renderSectionHeader(site: WebsiteEntity) {
@@ -473,6 +655,7 @@ class WebsiteHubController(
         val method = ExtractionStrategy.fromCode(site.extractionMethod)
         binding.tvSectionTitle.text = site.name
         binding.tvSectionSubtitle.text = "${type.badgeIcon} ${type.sectionTitle} • ${method.arabicLabel} • ${site.itemCount} عنصر"
+        binding.btnSectionEmbeddedToggle.isVisible = site.embeddingAllowed
 
         binding.tvSectionFaviconInitial.text = site.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
         if (site.faviconUrl.isNotBlank()) {
@@ -611,6 +794,154 @@ class WebsiteHubController(
         }
     }
 
+    // ==================== VIEW 4: EMBEDDED WEBSITE MODE (SANDBOXED BROWSER FALLBACK) ====================
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupEmbeddedView() {
+        binding.webViewEmbedded.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = false
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+
+        binding.webViewEmbedded.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val target = request?.url?.toString().orEmpty()
+                val safe = runCatching { UrlSecurityValidator.normalizeAndValidateSyntax(target) }.getOrNull()
+                if (safe == null) {
+                    Toast.makeText(context, "تم حظر رابط غير آمن لحماية الجهاز", Toast.LENGTH_SHORT).show()
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (!url.isNullOrBlank()) {
+                    currentEmbeddedUrl = url
+                    binding.tvEmbeddedCurrentUrl.text = url
+                }
+                binding.embeddedProgressBar.isVisible = true
+                updateEmbeddedNavButtons()
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (!url.isNullOrBlank()) {
+                    currentEmbeddedUrl = url
+                    binding.tvEmbeddedCurrentUrl.text = url
+                }
+                binding.embeddedProgressBar.isVisible = false
+                updateEmbeddedNavButtons()
+            }
+        }
+
+        binding.webViewEmbedded.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                binding.embeddedProgressBar.progress = newProgress
+                binding.embeddedProgressBar.isVisible = newProgress in 1..99
+            }
+        }
+
+        binding.btnEmbeddedBack.setOnClickListener {
+            val site = activeWebsite
+            pauseEmbeddedWebViewIfActive()
+            if (embeddedLaunchedFromSection && site != null && site.itemCount > 0) {
+                showSectionViewOnly()
+            } else {
+                openDashboard()
+            }
+        }
+
+        binding.btnEmbeddedSwitchStructured.setOnClickListener {
+            activeWebsite?.let { site ->
+                scope.launch { repository.setEmbeddedModeActive(site.id, false) }
+                openWebsiteSection(site.copy(embeddedModeActive = false))
+            }
+        }
+
+        binding.btnEmbeddedReload.setOnClickListener {
+            binding.webViewEmbedded.reload()
+        }
+
+        binding.btnEmbeddedOpenExternal.setOnClickListener {
+            val urlToOpen = currentEmbeddedUrl.ifBlank { activeWebsite?.url.orEmpty() }
+            val safeUrl = runCatching { UrlSecurityValidator.normalizeAndValidateSyntax(urlToOpen) }.getOrNull()
+            if (safeUrl != null) {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+                }.onFailure {
+                    Toast.makeText(context, "لا يوجد متصفح متاح لفتح الرابط", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        binding.btnWebBack.setOnClickListener {
+            if (binding.webViewEmbedded.canGoBack()) {
+                binding.webViewEmbedded.goBack()
+            }
+        }
+
+        binding.btnWebForward.setOnClickListener {
+            if (binding.webViewEmbedded.canGoForward()) {
+                binding.webViewEmbedded.goForward()
+            }
+        }
+    }
+
+    private fun openEmbeddedMode(site: WebsiteEntity, launchedFromSection: Boolean) {
+        if (!site.embeddingAllowed) {
+            Toast.makeText(context, "هذا الموقع لا يسمح بالتضمين داخل التطبيق", Toast.LENGTH_LONG).show()
+            return
+        }
+        val safeUrl = runCatching { UrlSecurityValidator.normalizeAndValidateSyntax(site.url) }.getOrNull()
+        if (safeUrl == null) {
+            Toast.makeText(context, "الرابط غير صالح للتصفح المدمج", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        activeWebsite = site
+        embeddedLaunchedFromSection = launchedFromSection
+        currentEmbeddedUrl = safeUrl
+        mode = HubMode.EMBEDDED
+
+        binding.root.isVisible = true
+        binding.websitesDashboardView.isVisible = false
+        binding.websiteSectionView.isVisible = false
+        binding.websiteDetailView.isVisible = false
+        binding.websiteEmbeddedView.isVisible = true
+
+        binding.tvEmbeddedTitle.text = site.name
+        binding.tvEmbeddedCurrentUrl.text = safeUrl
+        binding.btnEmbeddedSwitchStructured.isVisible = site.itemCount > 0
+
+        binding.webViewEmbedded.onResume()
+        binding.webViewEmbedded.loadUrl(safeUrl)
+        updateEmbeddedNavButtons()
+
+        scope.launch {
+            if (!site.embeddedModeActive) {
+                repository.setEmbeddedModeActive(site.id, true)
+            }
+        }
+    }
+
+    private fun updateEmbeddedNavButtons() {
+        val canBack = binding.webViewEmbedded.canGoBack()
+        val canFwd = binding.webViewEmbedded.canGoForward()
+        binding.btnWebBack.isEnabled = canBack
+        binding.btnWebBack.alpha = if (canBack) 1f else 0.35f
+        binding.btnWebForward.isEnabled = canFwd
+        binding.btnWebForward.alpha = if (canFwd) 1f else 0.35f
+    }
+
     // ==================== DEDICATED NATIVE CONTENT DETAIL PAGE ====================
 
     private fun openItemDetail(item: WebsiteItemEntity) {
@@ -635,6 +966,7 @@ class WebsiteHubController(
 
         binding.websitesDashboardView.isVisible = false
         binding.websiteSectionView.isVisible = false
+        binding.websiteEmbeddedView.isVisible = false
         binding.websiteDetailView.isVisible = true
         binding.tvDetailHeaderTitle.text = site.name
         binding.tvDetailTitle.text = fallbackTitle
