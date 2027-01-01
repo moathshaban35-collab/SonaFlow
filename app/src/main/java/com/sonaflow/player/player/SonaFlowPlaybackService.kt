@@ -436,6 +436,48 @@ class SonaFlowPlaybackService : MediaSessionService() {
                 return@launch
             }
 
+            // 1b. Direct authorized web media (e.g. open HTML5 <video>/<audio> or RSS enclosure)
+            val directUrl = track.directStreamUrl?.takeIf { it.isNotBlank() }
+            if (directUrl != null) {
+                val safeDirectUrl = runCatching {
+                    com.sonaflow.player.webengine.UrlSecurityValidator.normalizeAndValidateSyntax(directUrl)
+                }.getOrNull()
+                if (safeDirectUrl == null) {
+                    PlaybackStateHolder.updateState {
+                        it.copy(
+                            isLoadingStream = false,
+                            loadingMessage = null,
+                            errorMessage = "رابط الوسائط غير صالح أو محظور أمنياً"
+                        )
+                    }
+                    return@launch
+                }
+                val lower = safeDirectUrl.lowercase()
+                val resolved = when {
+                    lower.contains(".m3u8") -> ResolvedPlaybackStream(
+                        mode = PlaybackSourceMode.HLS,
+                        videoUrl = safeDirectUrl,
+                        effectiveQuality = QualityOption.AUTO,
+                        displayResolution = "بث HLS"
+                    )
+                    track.localMediaType == com.sonaflow.player.data.model.DownloadMediaType.AUDIO ||
+                        lower.contains(".mp3") || lower.contains(".m4a") || lower.contains(".ogg") -> ResolvedPlaybackStream(
+                        mode = PlaybackSourceMode.AUDIO_ONLY,
+                        audioUrl = safeDirectUrl,
+                        effectiveQuality = QualityOption.AUDIO_ONLY,
+                        displayResolution = "صوت مباشر"
+                    )
+                    else -> ResolvedPlaybackStream(
+                        mode = PlaybackSourceMode.PROGRESSIVE,
+                        videoUrl = safeDirectUrl,
+                        effectiveQuality = QualityOption.AUTO,
+                        displayResolution = track.qualityBadge ?: "فيديو مباشر"
+                    )
+                }
+                applyResolvedStream(track, resolved, startPositionMs, autoPlay)
+                return@launch
+            }
+
             PlaybackStateHolder.updateState {
                 it.copy(
                     isLoadingStream = true,

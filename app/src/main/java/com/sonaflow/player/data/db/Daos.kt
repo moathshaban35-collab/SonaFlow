@@ -144,3 +144,60 @@ interface CachedFeedDao {
     @Query("DELETE FROM cached_feeds WHERE updatedAtMs < :olderThanMs")
     suspend fun pruneOlderThan(olderThanMs: Long)
 }
+
+@Dao
+interface WebsiteDao {
+    @Query("SELECT * FROM integrated_websites ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<WebsiteEntity>>
+
+    @Query("SELECT * FROM integrated_websites ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<WebsiteEntity>
+
+    @Query("SELECT * FROM integrated_websites WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): WebsiteEntity?
+
+    @Query("SELECT * FROM integrated_websites WHERE canonicalBaseUrl = :baseUrl LIMIT 1")
+    suspend fun getByBaseUrl(baseUrl: String): WebsiteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WebsiteEntity)
+
+    @Query("UPDATE integrated_websites SET connectionStatus = :connectionStatus, syncStatus = :syncStatus, lastError = :error WHERE id = :id")
+    suspend fun updateStatus(id: String, connectionStatus: String, syncStatus: String, error: String?)
+
+    @Query("UPDATE integrated_websites SET name = :name, url = :url WHERE id = :id")
+    suspend fun updateNameAndUrl(id: String, name: String, url: String)
+
+    @Query("DELETE FROM integrated_websites WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface WebsiteItemDao {
+    @Query("SELECT * FROM website_items WHERE websiteId = :websiteId ORDER BY publishedAtMs DESC, fetchedAtMs DESC")
+    fun observeForWebsite(websiteId: String): Flow<List<WebsiteItemEntity>>
+
+    @Query("SELECT * FROM website_items WHERE websiteId = :websiteId ORDER BY publishedAtMs DESC, fetchedAtMs DESC")
+    suspend fun getForWebsiteOnce(websiteId: String): List<WebsiteItemEntity>
+
+    @Query("SELECT * FROM website_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): WebsiteItemEntity?
+
+    @Query("SELECT * FROM website_items WHERE websiteId = :websiteId AND url = :url LIMIT 1")
+    suspend fun getByUrl(websiteId: String, url: String): WebsiteItemEntity?
+
+    @Query("SELECT COUNT(*) FROM website_items WHERE websiteId = :websiteId")
+    suspend fun countForWebsite(websiteId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<WebsiteItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: WebsiteItemEntity)
+
+    @Query("DELETE FROM website_items WHERE websiteId = :websiteId AND id IN (:ids)")
+    suspend fun deleteByIds(websiteId: String, ids: List<String>)
+
+    @Query("DELETE FROM website_items WHERE websiteId = :websiteId")
+    suspend fun deleteForWebsite(websiteId: String)
+}

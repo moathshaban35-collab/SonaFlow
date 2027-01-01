@@ -1,9 +1,14 @@
 package com.sonaflow.player.data.db
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.sonaflow.player.data.model.DownloadMediaType
 import com.sonaflow.player.data.model.TrackItem
+import com.sonaflow.player.webengine.WebsiteConnectionStatus
+import com.sonaflow.player.webengine.WebsiteContentType
+import com.sonaflow.player.webengine.WebsiteSyncStatus
 
 @Entity(tableName = "favorites")
 data class FavoriteEntity(
@@ -125,4 +130,67 @@ data class CachedFeedEntity(
     @PrimaryKey val cacheKey: String,
     val jsonPayload: String,
     val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "integrated_websites")
+data class WebsiteEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val url: String,
+    val canonicalBaseUrl: String,
+    val faviconUrl: String = "",
+    val description: String = "",
+    val contentType: String = WebsiteContentType.GENERAL.code,
+    val extractionMethod: String = "SEMANTIC_HTML",
+    val connectionStatus: String = WebsiteConnectionStatus.DISCONNECTED.code,
+    val syncStatus: String = WebsiteSyncStatus.IDLE.code,
+    val itemCount: Int = 0,
+    val categoriesJson: String = "[]",
+    val feedUrl: String = "",
+    val apiBaseUrl: String = "",
+    val nextPageUrl: String = "",
+    val robotsAllowed: Boolean = true,
+    val lastSyncedAt: Long = 0L,
+    val lastError: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "website_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = WebsiteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["websiteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["websiteId"]),
+        Index(value = ["websiteId", "category"]),
+        Index(value = ["websiteId", "url"], unique = true)
+    ]
+)
+data class WebsiteItemEntity(
+    @PrimaryKey val id: String,
+    val websiteId: String,
+    val title: String,
+    val url: String,
+    val summary: String = "",
+    val fullContent: String = "",
+    val imageUrl: String = "",
+    val category: String = "",
+    val author: String = "",
+    val publishedAtText: String = "",
+    val publishedAtMs: Long = 0L,
+    val priceText: String = "",
+    val ratingText: String = "",
+    val durationText: String = "",
+    val mediaUrl: String = "",
+    val mediaType: String = "",
+    val relatedLinksJson: String = "[]",
+    val contentHash: String = "",
+    val isDetailFetched: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val fetchedAtMs: Long = System.currentTimeMillis()
 )

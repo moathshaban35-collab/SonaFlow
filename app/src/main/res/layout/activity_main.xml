@@ -40,31 +40,64 @@
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1"
+                android:ellipsize="end"
                 android:letterSpacing="0.02"
+                android:maxLines="1"
                 android:text="@string/app_name"
                 android:textColor="@color/text_primary"
-                android:textSize="21sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
+
+            <!-- Dynamic Website Integration System ("المواقع / Add Website") -->
+            <LinearLayout
+                android:id="@+id/btnTopWebsites"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_espresso_card_selected"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_web"
+                    app:tint="@color/citrus_orange" />
+
+                <TextView
+                    android:id="@+id/tvTopWebsites"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:text="@string/btn_top_websites"
+                    android:textColor="@color/citrus_orange_light"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <!-- Quick UI Mode Switch Button (Spotify <-> YouTube) -->
             <LinearLayout
                 android:id="@+id/btnTopUiMode"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_pill_dark"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingHorizontal="12dp">
+                android:paddingHorizontal="10dp">
 
                 <ImageView
                     android:id="@+id/ivTopUiMode"
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
                     android:src="@drawable/ic_youtube_play"
                     app:tint="@color/citrus_orange" />
 
@@ -72,7 +105,7 @@
                     android:id="@+id/tvTopUiMode"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="5dp"
                     android:text="@string/ui_mode_youtube_title"
                     android:textColor="@color/text_primary"
                     android:textSize="11sp"
@@ -81,15 +114,15 @@
 
             <FrameLayout
                 android:id="@+id/btnTopSettings"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:background="@drawable/bg_circle_espresso"
                 android:clickable="true"
                 android:focusable="true">
 
                 <ImageView
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_settings"
                     app:tint="@color/text_primary" />
@@ -141,6 +174,14 @@
             <include
                 android:id="@+id/includeChannelScreen"
                 layout="@layout/layout_channel_screen"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <!-- Dedicated Dynamic Website Integration Hub (Add Website + Dashboard + Auto-Generated Sections + Detail View) -->
+            <include
+                android:id="@+id/includeWebsitesHub"
+                layout="@layout/layout_websites_hub"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:visibility="gone" />

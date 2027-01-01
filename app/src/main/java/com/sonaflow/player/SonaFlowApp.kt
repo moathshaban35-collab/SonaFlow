@@ -16,6 +16,7 @@ import com.sonaflow.player.data.prefs.SonaFlowPrefs
 import com.sonaflow.player.download.DownloadManagerHelper
 import com.sonaflow.player.extractor.YouTubeRepository
 import com.sonaflow.player.recommendation.RecommendationEngine
+import com.sonaflow.player.webengine.WebsiteIntegrationRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +43,9 @@ class SonaFlowApp : Application(), ImageLoaderFactory {
     lateinit var downloadManager: DownloadManagerHelper
         private set
 
+    lateinit var websiteRepository: WebsiteIntegrationRepository
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -52,10 +56,14 @@ class SonaFlowApp : Application(), ImageLoaderFactory {
         feedCache = FeedCacheManager(database.cachedFeedDao())
         recommendationEngine = RecommendationEngine(database, youtubeRepository, feedCache)
         downloadManager = DownloadManagerHelper(this, database.downloadDao())
+        websiteRepository = WebsiteIntegrationRepository(this, database)
         createNotificationChannels()
 
         appScope.launch {
             feedCache.pruneOldEntries()
+            if (database.websiteDao().getAllOnce().isNotEmpty()) {
+                websiteRepository.schedulePeriodicSync()
+            }
         }
     }
 

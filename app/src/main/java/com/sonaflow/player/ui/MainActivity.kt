@@ -126,6 +126,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var suggestionAdapter: SuggestionAdapter
     private lateinit var libraryTracksAdapter: VerticalTrackAdapter
     private lateinit var downloadAdapter: DownloadAdapter
+    private lateinit var websiteHubController: WebsiteHubController
 
     private var homeFeedTracks: List<TrackItem> = emptyList()
     private var youtubeFeedTracks: List<TrackItem> = emptyList()
@@ -224,6 +225,7 @@ class MainActivity : AppCompatActivity() {
         setupHomeTab()
         setupSubscriptionsTab()
         setupChannelScreen()
+        setupWebsitesHub()
         setupSearchTab()
         setupLibraryTab()
         setupBackgroundSettingsTab()
@@ -283,6 +285,9 @@ class MainActivity : AppCompatActivity() {
         seekOverlayFadeJob?.cancel()
         commentsPreviewJob?.cancel()
         commentsSheetJob?.cancel()
+        if (::websiteHubController.isInitialized) {
+            websiteHubController.destroy()
+        }
         runCatching { unregisterReceiver(pipActionReceiver) }
         mediaController?.removeListener(playerListener)
         binding.playerView.player = null
@@ -435,13 +440,13 @@ class MainActivity : AppCompatActivity() {
         if (isYoutube) {
             binding.ivTopBrandIcon.setImageResource(R.drawable.ic_youtube_play)
             binding.ivTopUiMode.setImageResource(R.drawable.ic_music_note)
-            binding.tvTopUiMode.text = getString(R.string.ui_mode_spotify_title)
+            binding.tvTopUiMode.text = UiMode.SPOTIFY.shortLabel
             binding.ivPlayerUiModeIcon.setImageResource(R.drawable.ic_music_note)
             binding.tvPlayerUiModeText.text = UiMode.SPOTIFY.shortLabel
         } else {
             binding.ivTopBrandIcon.setImageResource(R.drawable.ic_music_note)
             binding.ivTopUiMode.setImageResource(R.drawable.ic_youtube_play)
-            binding.tvTopUiMode.text = getString(R.string.ui_mode_youtube_title)
+            binding.tvTopUiMode.text = UiMode.YOUTUBE.shortLabel
             binding.ivPlayerUiModeIcon.setImageResource(R.drawable.ic_youtube_play)
             binding.tvPlayerUiModeText.text = UiMode.YOUTUBE.shortLabel
         }
@@ -728,17 +733,46 @@ class MainActivity : AppCompatActivity() {
     // ==================== TAB NAVIGATION ====================
 
     private fun setupBottomNavigation() {
+        binding.btnTopWebsites.setOnClickListener {
+            closeChannelScreen()
+            websiteHubController.openDashboard()
+        }
         binding.btnTopUiMode.setOnClickListener { toggleUiMode() }
         binding.btnTopSettings.setOnClickListener {
             closeChannelScreen()
+            if (::websiteHubController.isInitialized) websiteHubController.close()
             binding.bottomNav.selectedItemId = R.id.nav_background
         }
         binding.bottomNav.setOnItemSelectedListener { item ->
             closeChannelScreen()
+            if (::websiteHubController.isInitialized) websiteHubController.close()
             showTab(item.itemId)
             true
         }
         showTab(R.id.nav_home)
+    }
+
+    private fun setupWebsitesHub() {
+        websiteHubController = WebsiteHubController(
+            context = this,
+            binding = binding.includeWebsitesHub,
+            repository = app.websiteRepository,
+            scope = lifecycleScope,
+            onPlayDirectMedia = { track ->
+                playTrackFromList(track, listOf(track), 0, openPlayerScreen = true)
+            },
+            onPlayYouTubeUrl = { ytUrl ->
+                playDirectYouTubeUrl(ytUrl)
+            },
+            onWebsiteCountChanged = { count ->
+                binding.tvTopWebsites.text = if (count > 0) {
+                    "${getString(R.string.btn_top_websites)} ($count)"
+                } else {
+                    getString(R.string.btn_top_websites)
+                }
+            }
+        )
+        websiteHubController.initialize()
     }
 
     private fun showTab(tabId: Int) {
@@ -1247,6 +1281,9 @@ class MainActivity : AppCompatActivity() {
         fallbackChannelName: String,
         forceRefresh: Boolean = false
     ) {
+        if (::websiteHubController.isInitialized) {
+            websiteHubController.close()
+        }
         val ch = binding.includeChannelScreen
         isChannelScreenOpen = true
         ch.root.isVisible = true
@@ -2370,8 +2407,13 @@ class MainActivity : AppCompatActivity() {
     private fun showQualitySheet() {
         val state = PlaybackStateHolder.state.value
         val track = state.currentTrack ?: return
-        if (track.isOffline) {
-            Toast.makeText(this, "هذا الملف يعمل أوفلاين بجودته المحفوظة (${track.qualityBadge ?: "محلي"})", Toast.LENGTH_SHORT).show()
+        if (track.isOffline || track.isDirectWebMedia) {
+            val label = if (track.isOffline) {
+                "هذا الملف يعمل أوفلاين بجودته المحفوظة (${track.qualityBadge ?: "محلي"})"
+            } else {
+                "هذا البث المباشر من الموقع يعمل بجودته الأصلية"
+            }
+            Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -2490,12 +2532,13 @@ class MainActivity : AppCompatActivity() {
     private fun showFullscreenQualityOverlay() {
         val state = PlaybackStateHolder.state.value
         val track = state.currentTrack ?: return
-        if (track.isOffline) {
-            Toast.makeText(
-                this,
-                "هذا الملف يعمل أوفلاين بجودته المحفوظة (${track.qualityBadge ?: "محلي"})",
-                Toast.LENGTH_SHORT
-            ).show()
+        if (track.isOffline || track.isDirectWebMedia) {
+            val label = if (track.isOffline) {
+                "هذا الملف يعمل أوفلاين بجودته المحفوظة (${track.qualityBadge ?: "محلي"})"
+            } else {
+                "هذا البث المباشر من الموقع يعمل بجودته الأصلية"
+            }
+            Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -2576,11 +2619,15 @@ class MainActivity : AppCompatActivity() {
     private fun loadCommentsPreviewForTrack(track: TrackItem) {
         commentsPreviewJob?.cancel()
 
-        if (track.isOffline) {
+        if (track.isOffline || track.isDirectWebMedia) {
             binding.tvYtCommentsCount.isVisible = false
             binding.tvSpotifyCommentsCount.isVisible = false
-            binding.tvYtCommentsPreview.text = getString(R.string.comments_offline_title)
-            binding.tvSpotifyCommentsPreview.text = "أوفلاين"
+            binding.tvYtCommentsPreview.text = if (track.isOffline) {
+                getString(R.string.comments_offline_title)
+            } else {
+                "التعليقات متاحة لمقاطع يوتيوب فقط"
+            }
+            binding.tvSpotifyCommentsPreview.text = if (track.isOffline) "أوفلاين" else "بث موقع"
             return
         }
 
@@ -2656,12 +2703,20 @@ class MainActivity : AppCompatActivity() {
 
         sheetBinding.btnCloseComments.setOnClickListener { dialog.dismiss() }
 
-        if (track.isOffline) {
+        if (track.isOffline || track.isDirectWebMedia) {
             sheetBinding.rvComments.isVisible = false
             sheetBinding.commentsLoadingBar.isVisible = false
             sheetBinding.commentsEmptyState.isVisible = true
-            sheetBinding.tvCommentsEmptyTitle.text = getString(R.string.comments_offline_title)
-            sheetBinding.tvCommentsEmptySub.text = getString(R.string.comments_offline_sub)
+            sheetBinding.tvCommentsEmptyTitle.text = if (track.isOffline) {
+                getString(R.string.comments_offline_title)
+            } else {
+                "التعليقات متاحة لمقاطع يوتيوب فقط"
+            }
+            sheetBinding.tvCommentsEmptySub.text = if (track.isOffline) {
+                getString(R.string.comments_offline_sub)
+            } else {
+                "هذا المقطع يتم تشغيله مباشرة من الموقع المدمج"
+            }
             sheetBinding.btnCommentsRetry.isVisible = false
             dialog.show()
             return
@@ -3011,6 +3066,7 @@ class MainActivity : AppCompatActivity() {
                         binding.fullscreenQualityOverlay.isVisible -> hideFullscreenQualityOverlay()
                         isFullscreen -> toggleFullscreen()
                         isPlayerExpanded -> collapsePlayerOverlay()
+                        ::websiteHubController.isInitialized && websiteHubController.handleBackPressed() -> Unit
                         isChannelScreenOpen -> closeChannelScreen()
                         binding.bottomNav.selectedItemId != R.id.nav_home ->
                             binding.bottomNav.selectedItemId = R.id.nav_home

@@ -126,4 +126,26 @@
     <string name="comments_pinned_badge">📌 مثبّت</string>
     <string name="comments_tap_to_read">اضغط لعرض التعليقات والردود</string>
     <string name="fs_quality_title">جودة الفيديو</string>
+
+    <!-- v2.2.0: Dynamic Website Integration System -->
+    <string name="btn_top_websites">المواقع</string>
+    <string name="websites_hub_title">دمج المواقع</string>
+    <string name="websites_add_section_title">إضافة موقع جديد</string>
+    <string name="websites_add_section_sub">الصق رابط أي موقع عام وسيقوم SonaFlow بتحليله وإنشاء قسم مخصص له تلقائياً مع احترام robots.txt والأمان</string>
+    <string name="websites_url_hint">الصق رابط الموقع (مثل: example.com أو RSS)...</string>
+    <string name="websites_add_btn">إضافة وتحليل الموقع</string>
+    <string name="websites_sync_all">مزامنة الكل</string>
+    <string name="websites_dashboard_title">لوحة إدارة المواقع المتصلة</string>
+    <string name="websites_empty_title">لا توجد مواقع مضافة بعد</string>
+    <string name="websites_empty_sub">أضف أي موقع أخبار أو مدونة أو متجر أو موقع تعليمي أو وسائط مفتوحة ليتم توليد قسم مخصص له تلقائياً</string>
+    <string name="websites_open_section">فتح القسم</string>
+    <string name="websites_sync_now">مزامنة</string>
+    <string name="websites_edit">تعديل</string>
+    <string name="websites_delete">حذف</string>
+    <string name="websites_search_hint">ابحث داخل هذا القسم...</string>
+    <string name="websites_load_more">تحميل المزيد</string>
+    <string name="websites_related_links">روابط وصفحات داخلية ذات صلة</string>
+    <string name="websites_open_source">فتح المصدر الأصلي</string>
+    <string name="websites_play_video">تشغيل الفيديو داخل SonaFlow</string>
+    <string name="websites_play_audio">تشغيل الصوت داخل SonaFlow</string>
 </resources>

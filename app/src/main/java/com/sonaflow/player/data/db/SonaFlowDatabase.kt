@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         SubscriptionEntity::class,
         SearchSignalEntity::class,
-        CachedFeedEntity::class
+        CachedFeedEntity::class,
+        WebsiteEntity::class,
+        WebsiteItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SonaFlowDatabase : RoomDatabase() {
@@ -26,6 +28,8 @@ abstract class SonaFlowDatabase : RoomDatabase() {
     abstract fun subscriptionDao(): SubscriptionDao
     abstract fun searchSignalDao(): SearchSignalDao
     abstract fun cachedFeedDao(): CachedFeedDao
+    abstract fun websiteDao(): WebsiteDao
+    abstract fun websiteItemDao(): WebsiteItemDao
 
     companion object {
         @Volatile
@@ -81,6 +85,69 @@ abstract class SonaFlowDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `integrated_websites` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `canonicalBaseUrl` TEXT NOT NULL,
+                        `faviconUrl` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `contentType` TEXT NOT NULL,
+                        `extractionMethod` TEXT NOT NULL,
+                        `connectionStatus` TEXT NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        `itemCount` INTEGER NOT NULL,
+                        `categoriesJson` TEXT NOT NULL,
+                        `feedUrl` TEXT NOT NULL,
+                        `apiBaseUrl` TEXT NOT NULL,
+                        `nextPageUrl` TEXT NOT NULL,
+                        `robotsAllowed` INTEGER NOT NULL,
+                        `lastSyncedAt` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `website_items` (
+                        `id` TEXT NOT NULL,
+                        `websiteId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `fullContent` TEXT NOT NULL,
+                        `imageUrl` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `publishedAtText` TEXT NOT NULL,
+                        `publishedAtMs` INTEGER NOT NULL,
+                        `priceText` TEXT NOT NULL,
+                        `ratingText` TEXT NOT NULL,
+                        `durationText` TEXT NOT NULL,
+                        `mediaUrl` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `relatedLinksJson` TEXT NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `isDetailFetched` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `fetchedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`websiteId`) REFERENCES `integrated_websites`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_website_items_websiteId` ON `website_items` (`websiteId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_website_items_websiteId_category` ON `website_items` (`websiteId`, `category`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_website_items_websiteId_url` ON `website_items` (`websiteId`, `url`)")
+            }
+        }
+
         fun getInstance(context: Context): SonaFlowDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -88,7 +155,7 @@ abstract class SonaFlowDatabase : RoomDatabase() {
                     SonaFlowDatabase::class.java,
                     "sonaflow.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

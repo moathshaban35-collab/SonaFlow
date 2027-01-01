@@ -137,9 +137,11 @@ data class TrackItem(
     val qualityBadge: String? = null,
     val channelAvatarUrl: String = "",
     val channelUrl: String = "",
-    val uploadDateMs: Long = 0L
+    val uploadDateMs: Long = 0L,
+    val directStreamUrl: String? = null
 ) {
     val isOffline: Boolean get() = !localFilePath.isNullOrBlank()
+    val isDirectWebMedia: Boolean get() = !directStreamUrl.isNullOrBlank()
     val youtubeUrl: String get() = "https://www.youtube.com/watch?v=$videoId"
 }
 

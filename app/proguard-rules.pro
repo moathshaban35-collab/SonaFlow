@@ -9,6 +9,7 @@
 -keep class com.sonaflow.player.download.DownloadWorker { *; }
 -keep class com.sonaflow.player.download.DownloadActionReceiver { *; }
 -keep class com.sonaflow.player.player.SonaFlowPlaybackService { *; }
+-keep class com.sonaflow.player.webengine.** { *; }
 
 # Keep generic signatures & annotations for Room / WorkManager / NewPipe
 -keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
